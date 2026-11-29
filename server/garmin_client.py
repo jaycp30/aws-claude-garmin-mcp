@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import contextvars
 import json
 import os
 import ssl
@@ -59,7 +61,36 @@ MAX_DAYS_STEPS = 28
 MAX_DAYS_VO2MAX = 366  # verified live: 366 days works, 400 returns HTTP 400
 MAX_DAYS_HRV = 366  # verified live: 366 days works, 400 returns HTTP 400
 
-HTTP_TIMEOUT_SECONDS = 30
+# Per-call cap. The server also sets an overall per-request deadline (see
+# request_deadline) so several sequential calls can't add up past Lambda's
+# 29 s timeout; each call gets whichever is shorter.
+HTTP_TIMEOUT_SECONDS = 20
+MIN_CALL_SECONDS = 1.0  # don't start a call with less time than this left
+
+# Absolute time.monotonic() deadline for the current MCP request, or None (CLI use).
+# A ContextVar, so it follows the request into the worker thread a sync tool runs in.
+_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("garmin_deadline", default=None)
+
+
+@contextlib.contextmanager
+def request_deadline(seconds: float):
+    """Bound all Garmin calls made inside this block to `seconds` in total."""
+    token = _deadline.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+def _call_timeout() -> float:
+    """Seconds this call may take: the per-call cap, or less if the request deadline is near."""
+    deadline = _deadline.get()
+    if deadline is None:
+        return HTTP_TIMEOUT_SECONDS
+    remaining = deadline - time.monotonic()
+    if remaining < MIN_CALL_SECONDS:
+        raise GarminDeadlineError("Out of time for this request before calling Garmin.")
+    return min(HTTP_TIMEOUT_SECONDS, remaining)
 
 
 class GarminAPIError(RuntimeError):
@@ -68,6 +99,10 @@ class GarminAPIError(RuntimeError):
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status  # HTTP status, or None for network errors
+
+
+class GarminDeadlineError(GarminAPIError):
+    """The request's time budget ran out (before a call, or as a call timed out)."""
 
 
 def read_api_key() -> str:
@@ -127,13 +162,18 @@ _SSL_CONTEXT = _build_ssl_context()
 def _request(method: str, url: str, headers: dict[str, str]) -> tuple[int, bytes]:
     """Send one HTTP request and return (status, body). Raises GarminAPIError on 4xx/5xx."""
     req = urllib.request.Request(url, method=method, headers=headers)
+    timeout = _call_timeout()
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS, context=_SSL_CONTEXT) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=_SSL_CONTEXT) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as err:
         body = err.read()[:500].decode("utf-8", errors="replace")
         raise GarminAPIError(f"{method} {url} -> HTTP {err.code}: {body}", status=err.code) from None
+    except TimeoutError:
+        raise GarminDeadlineError(f"{method} {url} -> timed out after {timeout:.1f}s") from None
     except urllib.error.URLError as err:
+        if isinstance(err.reason, TimeoutError):
+            raise GarminDeadlineError(f"{method} {url} -> timed out after {timeout:.1f}s") from None
         raise GarminAPIError(f"{method} {url} -> network error: {err.reason}") from None
 
 

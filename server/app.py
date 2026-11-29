@@ -43,13 +43,16 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
 import fit_timeseries
-from garmin_client import GarminAPIError, GarminClient
+from garmin_client import GarminAPIError, GarminClient, GarminDeadlineError, request_deadline
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 log = logging.getLogger("garmin-mcp")
 
 USER_TZ = ZoneInfo(os.environ.get("USER_TIMEZONE", "Asia/Manila"))
 DEFAULT_RANGE_DAYS = 7
+# Total time all Garmin calls in one MCP request may take. Lambda stops at 29 s
+# (template.yaml); the rest is headroom for parsing and sending a clean error.
+REQUEST_BUDGET_SECONDS = 24
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +124,9 @@ class BearerAuth:
             await _send_json(send, 405, {"error": "method not allowed"}, extra=[(b"allow", b"POST")])
             return
 
-        await self.app(scope, receive, send)
+        # One time budget for every Garmin call this request makes (see garmin_client).
+        with request_deadline(REQUEST_BUDGET_SECONDS):
+            await self.app(scope, receive, send)
 
 
 async def _send_json(send: Any, status: int, body: dict, extra: list | None = None) -> None:
@@ -210,6 +215,9 @@ def call_garmin(label: str, fn: Any) -> Any:
         return fn()
     except ValueError as err:  # our own range-limit checks
         raise ToolError(str(err)) from None
+    except GarminDeadlineError as err:
+        log.error("tool=%s garmin_error=%s", label, err)
+        raise ToolError("Garmin is responding slowly; try again or ask for less data.") from None
     except GarminAPIError as err:
         log.error("tool=%s garmin_error=%s", label, err)
         if err.status == 404:
