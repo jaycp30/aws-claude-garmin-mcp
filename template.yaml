@@ -49,7 +49,10 @@ Resources:
       Handler: run.sh
       Runtime: python3.12
       Architectures: [arm64]
-      MemorySize: 512
+      # Lambda gives CPU in proportion to memory. At 512 MB, decoding one run's
+      # FIT file took ~1.7 s; 1024 MB doubles the CPU for a negligible cost at
+      # personal usage (billed per GB-second, and calls are short).
+      MemorySize: 1024
       # API Gateway HTTP APIs give up at 30s, so stop just before that.
       Timeout: 29
       Layers:
