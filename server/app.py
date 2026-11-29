@@ -109,6 +109,16 @@ class BearerAuth:
             await _send_json(send, 401, {"error": "unauthorized"}, extra=[(b"www-authenticate", b"Bearer")])
             return
 
+        # Only POST carries MCP messages here. Left to the SDK, a GET opens a
+        # long-lived server-to-client event stream even in stateless mode; on
+        # Lambda that hangs until the 29s timeout (seen in production on
+        # 2026-11-29). The MCP spec says a server without that stream MUST
+        # answer GET with 405, and DELETE (session teardown) is meaningless
+        # with no sessions, so both get 405.
+        if scope.get("method") != "POST":
+            await _send_json(send, 405, {"error": "method not allowed"}, extra=[(b"allow", b"POST")])
+            return
+
         await self.app(scope, receive, send)
 
 

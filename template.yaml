@@ -31,8 +31,8 @@ Resources:
       AccessLogSettings:
         DestinationArn: !GetAtt ApiAccessLogGroup.Arn
         # Deliberately no headers, query strings or bodies: they could hold the
-        # secret or health data.
-        Format: '{"time":"$context.requestTime","method":"$context.httpMethod","path":"$context.path","status":"$context.status","latencyMs":"$context.responseLatency","ip":"$context.identity.sourceIp"}'
+        # secret or health data. API Gateway rejects a format without requestId.
+        Format: '{"requestId":"$context.requestId","time":"$context.requestTime","method":"$context.httpMethod","path":"$context.path","status":"$context.status","latencyMs":"$context.responseLatency","ip":"$context.identity.sourceIp"}'
 
   ApiAccessLogGroup:
     Type: AWS::Logs::LogGroup
