@@ -215,11 +215,13 @@ def call_garmin(label: str, fn: Any) -> Any:
         return fn()
     except ValueError as err:  # our own range-limit checks
         raise ToolError(str(err)) from None
-    except GarminDeadlineError as err:
-        log.error("tool=%s garmin_error=%s", label, err)
+    # Log the tool and HTTP status only. The error text carries the Garmin URL
+    # (dates, activity ids) and part of the response body, which stay out of logs.
+    except GarminDeadlineError:
+        log.error("tool=%s garmin_error=timeout", label)
         raise ToolError("Garmin is responding slowly; try again or ask for less data.") from None
     except GarminAPIError as err:
-        log.error("tool=%s garmin_error=%s", label, err)
+        log.error("tool=%s garmin_error=http status=%s", label, err.status if err.status is not None else "network")
         if err.status == 404:
             raise ToolError("Garmin has no such item. Check the id or date.") from None
         raise ToolError("Garmin request failed. Try again shortly or narrow the date range.") from None

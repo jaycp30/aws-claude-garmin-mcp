@@ -199,3 +199,17 @@ def test_hrv_rejects_huge_range_before_calling_garmin(monkeypatch):
     monkeypatch.setattr(client, "get", lambda *a, **k: pytest.fail("Garmin must not be called"))
     with pytest.raises(ToolError, match="at most 366"):
         app.get_hrv("0001-01-01", "9999-12-31")
+
+
+def test_garmin_error_log_has_no_url_or_body(fake, caplog):
+    from garmin_client import GarminAPIError
+
+    def boom(_day):
+        raise GarminAPIError("GET https://example.invalid/x/2026-11-29 -> HTTP 500: private-marker", status=500)
+
+    fake.payloads["daily_summary"] = boom
+    with caplog.at_level("INFO", logger="garmin-mcp"), pytest.raises(ToolError):
+        app.get_daily_summary("2026-11-29")
+    text = caplog.text
+    assert "status=500" in text
+    assert "example.invalid" not in text and "private-marker" not in text and "2026-11-29" not in text
