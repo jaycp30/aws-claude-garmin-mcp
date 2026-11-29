@@ -213,3 +213,12 @@ def test_garmin_error_log_has_no_url_or_body(fake, caplog):
     text = caplog.text
     assert "status=500" in text
     assert "example.invalid" not in text and "private-marker" not in text and "2026-11-29" not in text
+
+
+def test_malformed_start_time_log_has_no_activity_id(fake, caplog):
+    detail = {**DETAIL_RUN, "activityId": 987654321,
+              "summaryDTO": {**DETAIL_RUN["summaryDTO"], "startTimeLocal": "not-a-date"}}
+    fake.payloads["activity"] = detail
+    with caplog.at_level("WARNING", logger="garmin-mcp"):
+        app.get_activity(987654321)
+    assert "malformed_start_time" in caplog.text and "987654321" not in caplog.text

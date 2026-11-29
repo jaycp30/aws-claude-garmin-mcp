@@ -621,7 +621,7 @@ def _find_listed(activity_id: int, day: str | None) -> dict | None:
     except ValueError:
         # Garmin sent an unexpected start time. Fall back to the detail-only
         # output (with its explanatory note) instead of failing the whole call.
-        log.warning("get_activity: unparseable startTimeLocal for activity %s", activity_id)
+        log.warning("tool=get_activity malformed_start_time")
         return None
     acts = call_garmin("get_activity.list", lambda: garmin().activities(limit=50, start_date=d, end_date=d)) or []
     return next((a for a in acts if a.get("activityId") == activity_id), None)
