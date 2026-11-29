@@ -55,7 +55,7 @@ Daily health:
 |---|---|---|
 | `get_daily_summary` | Steps, calories, resting HR, stress, Body Battery, intensity minutes and the watch's last sync time for one day | 1 day |
 | `get_sleep` | Duration, deep/light/REM/awake minutes, sleep score, sleep HR, respiration, sleep need and recommended bedtime | 31 days |
-| `get_hrv` | Last-night average and 5-minute high, weekly average, baseline, status | — |
+| `get_hrv` | Last-night average and 5-minute high, weekly average, baseline, status | 366 days |
 | `get_body_battery` | Charged, drained, lowest, highest, latest | 31 days |
 | `get_stress` | Average stress, minutes at rest/low/medium/high | 28 days |
 | `get_steps` | Steps, distance, step goal | 28 days |

@@ -190,3 +190,12 @@ def test_hrv_baseline_is_allowlisted(fake):
     }]}
     night = app.get_hrv("2026-11-23", "2026-11-23")["days"][0]
     assert night["baseline"] == {"lowUpper": 50, "balancedLow": 55, "balancedUpper": 70, "markerValue": 0.4}
+
+
+def test_hrv_rejects_huge_range_before_calling_garmin(monkeypatch):
+    import garmin_client
+    client = garmin_client.GarminClient(api_key="unused")
+    monkeypatch.setattr(app, "_client", client)
+    monkeypatch.setattr(client, "get", lambda *a, **k: pytest.fail("Garmin must not be called"))
+    with pytest.raises(ToolError, match="at most 366"):
+        app.get_hrv("0001-01-01", "9999-12-31")

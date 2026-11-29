@@ -57,6 +57,7 @@ MAX_DAYS_BODY_BATTERY = 31
 MAX_DAYS_STRESS = 28
 MAX_DAYS_STEPS = 28
 MAX_DAYS_VO2MAX = 366  # verified live: 366 days works, 400 returns HTTP 400
+MAX_DAYS_HRV = 366  # verified live: 366 days works, 400 returns HTTP 400
 
 HTTP_TIMEOUT_SECONDS = 30
 
@@ -198,6 +199,7 @@ class GarminClient:
         )
 
     def hrv_range(self, start: date, end: date) -> Any:
+        _check_range(start, end, MAX_DAYS_HRV, "HRV")
         return self.get(f"/hrv-service/hrv/daily/{start.isoformat()}/{end.isoformat()}")
 
     def body_battery_range(self, start: date, end: date) -> Any:

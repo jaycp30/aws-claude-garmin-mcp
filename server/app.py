@@ -421,7 +421,7 @@ def _hrv_baseline(raw: Any) -> dict | None:
 
 @mcp.tool()
 def get_hrv(start_date: str | None = None, end_date: str | None = None) -> dict:
-    """Nightly heart-rate variability, one record per date: last-night average and 5-min high, weekly average, baseline, status."""
+    """Nightly heart-rate variability, one record per date: last-night average and 5-min high, weekly average, baseline, status. Max 366 days."""
     start, end = parse_range(start_date, end_date)
     data = call_garmin("get_hrv", lambda: garmin().hrv_range(start, end)) or {}
     by_date = {}
