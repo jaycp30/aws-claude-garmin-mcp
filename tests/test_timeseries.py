@@ -19,7 +19,7 @@ T0 = 1_100_000_000  # an arbitrary FIT-epoch timestamp
 FAKE_LAT, FAKE_LONG = 123456789, 987654321
 
 
-def build_fit(seconds=120):
+def build_fit(seconds=120, sport="running"):
     """A run/walk workout: 60 s running, then walking; one lap; GPS on every record."""
     enc = Encoder()
     enc.write_mesg({"mesg_num": MN["FILE_ID"], "type": "activity", "manufacturer": "development", "time_created": T0})
@@ -44,7 +44,7 @@ def build_fit(seconds=120):
                     "total_timer_time": float(seconds), "total_distance": 2.5 * seconds, "avg_heart_rate": 140,
                     "start_position_lat": FAKE_LAT, "start_position_long": FAKE_LONG, "lap_trigger": "manual"})
     enc.write_mesg({"mesg_num": MN["SESSION"], "timestamp": T0 + seconds, "start_time": T0,
-                    "total_timer_time": float(seconds), "sport": "running"})
+                    "total_timer_time": float(seconds), "sport": sport})
     return bytes(enc.close())
 
 
@@ -74,7 +74,8 @@ def test_segments_are_ordered_and_named(run_zip):
     out = ft.summarize(run_zip, 15, None, None, 720)
     segs = out["segments"]
     assert [(s["index"], s["type"], s["start_s"]) for s in segs] == [(1, "run", 0), (2, "walk", 60)]
-    assert segs[0]["cadence_spm"] == 160.0 and segs[0]["pace_s_per_km"] == 400
+    assert segs[0]["cadence"] == 160.0 and segs[0]["pace_s_per_km"] == 400
+    assert (out["sport"], out["cadence_unit"]) == ("running", "steps/min")
     assert all(s["type"] != "whole_activity" for s in segs)
 
 
@@ -83,7 +84,7 @@ def test_series_buckets_and_columns(run_zip):
     rows = rows_of(out)
     assert [r["t_s"] for r in rows] == [0, 30, 60, 90]
     assert [r["segment"] for r in rows] == ["run", "run", "walk", "walk"]
-    assert rows[0]["hr"] == 150 and rows[0]["cadence_spm"] == 161.0  # (80 + 0.5) per leg x 2
+    assert rows[0]["hr"] == 150 and rows[0]["cadence"] == 161.0  # (80 + 0.5) per leg x 2
     assert rows[2]["speed_mps"] == 1.25 and rows[2]["pace_s_per_km"] == 800
     assert rows[-1]["distance_m"] == 298
 
@@ -178,3 +179,10 @@ def test_tool_reports_bad_download_and_drops_it_from_cache(fake, monkeypatch):
     with pytest.raises(ToolError, match="not a zip"):
         app.get_activity_timeseries(7)
     assert 7 not in app._fit_cache
+
+
+def test_cycling_cadence_is_rpm_not_doubled():
+    out = ft.summarize(as_zip({"ride.fit": build_fit(sport="cycling")}), 30, None, None, 720)
+    assert out["cadence_unit"] == "rpm"
+    assert rows_of(out)[0]["cadence"] == 80.5  # recorded 80 + 0.5, unchanged
+    assert out["segments"][0]["cadence"] == 80.0

@@ -798,6 +798,7 @@ def get_activity_timeseries(
 
     Each series entry is one comma-separated row in series_columns order (t_s = seconds
     since start; segment = run/walk/stand in run/walk workouts; empty = no reading).
+    Cadence is in cadence_unit: steps/min for running, walking and hiking, rpm for cycling.
     Default 15-second buckets, at most 720 rows. To zoom in (e.g. HR right after each
     walk-to-run restart), pass from_second/to_second with resolution_seconds=1. The
     window includes both ends; only the segments and laps it touches are returned.

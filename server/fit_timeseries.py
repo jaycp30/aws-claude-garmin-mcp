@@ -15,7 +15,9 @@ Units in the output:
                     because the JSON is pretty-printed and arrays would put
                     every number on its own line.
   speed_mps         meters per second; pace_s_per_km is 1000 / speed
-  cadence_spm       steps per minute (FIT stores running cadence per leg, so x2)
+  cadence           in cadence_unit: steps/min for foot sports (FIT stores strides
+                    per minute per leg, so x2), rpm for cycling, strokes/min for
+                    swimming and rowing
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ MIN_SPEED_FOR_PACE = 0.3
 
 SEGMENT_TYPES = {"rwd_run": "run", "rwd_walk": "walk", "rwd_stand": "stand"}
 
-SERIES_COLUMNS = ["t_s", "hr", "hr_max", "cadence_spm", "speed_mps", "pace_s_per_km",
+SERIES_COLUMNS = ["t_s", "hr", "hr_max", "cadence", "speed_mps", "pace_s_per_km",
                   "power_w", "distance_m", "altitude_m", "segment"]
 
 
@@ -88,11 +90,24 @@ def _r(value: Any, digits: int = 1) -> Any:
     return round(value, digits) if isinstance(value, float) else value
 
 
-def _spm(per_leg: Any, fractional: Any = 0) -> float | None:
-    """FIT running cadence is strides per minute per leg; steps/min is double it."""
-    if not isinstance(per_leg, (int, float)):
+# FIT cadence means different things per sport. Only foot sports store strides
+# per minute per leg, which must be doubled to get steps per minute.
+FOOT_SPORTS = {"running", "walking", "hiking"}
+CADENCE_UNITS = {"cycling": "rpm", "swimming": "strokes/min", "rowing": "strokes/min"}
+
+
+def cadence_rule(sport: Any) -> tuple[int, str]:
+    """(multiplier, unit) for this FIT session sport."""
+    key = str(sport or "").lower()
+    if key in FOOT_SPORTS:
+        return 2, "steps/min"
+    return 1, CADENCE_UNITS.get(key, "per min (as recorded)")
+
+
+def _cadence(value: Any, fractional: Any = 0, factor: int = 2) -> float | None:
+    if not isinstance(value, (int, float)):
         return None
-    return round(2 * (per_leg + (fractional if isinstance(fractional, (int, float)) else 0)), 1)
+    return round(factor * (value + (fractional if isinstance(fractional, (int, float)) else 0)), 1)
 
 
 def _pace(speed: Any) -> int | None:
@@ -113,7 +128,7 @@ def _start_time(messages: dict[str, list[dict]]) -> int:
     raise FitError("The FIT file has no session or records.")
 
 
-def segments(messages: dict[str, list[dict]], t0: int) -> list[dict]:
+def segments(messages: dict[str, list[dict]], t0: int, factor: int = 2) -> list[dict]:
     """Each run/walk/stand segment of a run/walk workout, in order (Garmin 'split' messages)."""
     out = []
     for sp in messages.get("split_mesgs") or []:
@@ -130,7 +145,7 @@ def segments(messages: dict[str, list[dict]], t0: int) -> list[dict]:
             "max_hr": sp.get("max_heart_rate"),
             "speed_mps": _r(speed, 2),
             "pace_s_per_km": _pace(speed),
-            "cadence_spm": _spm(sp.get("avg_running_cadence", sp.get("avg_cadence"))),
+            "cadence": _cadence(sp.get("avg_running_cadence", sp.get("avg_cadence")), factor=factor),
             "avg_power_w": sp.get("avg_power"),
         })
     out.sort(key=lambda s: (s["start_s"] is None, s["start_s"]))
@@ -139,7 +154,7 @@ def segments(messages: dict[str, list[dict]], t0: int) -> list[dict]:
     return [{k: v for k, v in s.items() if v is not None} for s in out]
 
 
-def laps(messages: dict[str, list[dict]], t0: int) -> list[dict]:
+def laps(messages: dict[str, list[dict]], t0: int, factor: int = 2) -> list[dict]:
     """Laps as recorded (auto-lap per km, or manual), without their GPS bounds."""
     out = []
     for i, lp in enumerate(messages.get("lap_mesgs") or [], 1):
@@ -153,7 +168,8 @@ def laps(messages: dict[str, list[dict]], t0: int) -> list[dict]:
             "max_hr": lp.get("max_heart_rate"),
             "speed_mps": _r(speed, 2),
             "pace_s_per_km": _pace(speed),
-            "cadence_spm": _spm(lp.get("avg_running_cadence", lp.get("avg_cadence")), lp.get("avg_fractional_cadence")),
+            "cadence": _cadence(lp.get("avg_running_cadence", lp.get("avg_cadence")),
+                                lp.get("avg_fractional_cadence"), factor),
             "avg_power_w": lp.get("avg_power"),
             "ascent_m": lp.get("total_ascent"),
             "descent_m": lp.get("total_descent"),
@@ -186,7 +202,8 @@ def _csv(row: list) -> str:
 
 
 def series(messages: dict[str, list[dict]], t0: int, resolution_s: int,
-           from_s: int | None = None, to_s: int | None = None, segs: list[dict] | None = None) -> list[str]:
+           from_s: int | None = None, to_s: int | None = None, segs: list[dict] | None = None,
+           factor: int = 2) -> list[str]:
     """Per-second records averaged into resolution_s buckets, as CSV strings (see SERIES_COLUMNS).
 
     from_s and to_s are inclusive: [from_s, to_s].
@@ -202,7 +219,7 @@ def series(messages: dict[str, list[dict]], t0: int, resolution_s: int,
     for t, recs in sorted(buckets.items()):
         hrs = [r.get("heart_rate") for r in recs if isinstance(r.get("heart_rate"), (int, float))]
         speed = _avg([r.get("enhanced_speed", r.get("speed")) for r in recs])
-        cadence = _avg([_spm(r.get("cadence"), r.get("fractional_cadence")) for r in recs])
+        cadence = _avg([_cadence(r.get("cadence"), r.get("fractional_cadence"), factor) for r in recs])
         dist = next((r["distance"] for r in reversed(recs) if isinstance(r.get("distance"), (int, float))), None)
         rows.append(_csv([
             t,
@@ -236,9 +253,13 @@ def summarize(zip_bytes: bytes, resolution_s: int, from_s: int | None, to_s: int
     window = (to_s if to_s is not None else span) - (from_s or 0)
     # Coarsen the resolution if the requested one would exceed max_points.
     effective = max(resolution_s, -(-max(window, 1) // max_points))
-    segs = segments(messages, t0)
-    lap_rows = laps(messages, t0)
+    sport = next((m.get("sport") for m in messages.get("session_mesgs") or [] if m.get("sport")), None)
+    factor, cadence_unit = cadence_rule(sport)
+    segs = segments(messages, t0, factor)
+    lap_rows = laps(messages, t0, factor)
     return {
+        "sport": str(sport) if sport is not None else None,
+        "cadence_unit": cadence_unit,
         "record_count": len(records),
         "duration_s": span,
         "resolution_s": effective,
@@ -248,5 +269,5 @@ def summarize(zip_bytes: bytes, resolution_s: int, from_s: int | None, to_s: int
         "segments": [sg for sg in segs if _overlaps(sg, from_s, to_s)],
         "laps": [lp for lp in lap_rows if _overlaps(lp, from_s, to_s)],
         "series_columns": SERIES_COLUMNS,
-        "series": series(messages, t0, effective, from_s, to_s, segs),
+        "series": series(messages, t0, effective, from_s, to_s, segs, factor),
     }
