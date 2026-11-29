@@ -1,18 +1,50 @@
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+build/
+dist/
 .venv/
+venv/
 
-# SAM build output
+# Test and tool caches
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# SAM build output, and local `sam local` env-var overrides (can hold secrets)
 .aws-sam/
+env.json
 
 # Local secrets / env files: never commit
 .env
 .env.*
+.envrc
 *.secret
+*.pem
+*.key
 
-# macOS
+# Personal health data: Garmin activity downloads (FIT files carry GPS tracks)
+# and any raw API dumps made while debugging
+*.fit
+*.fit.zip
+garmin-dump*.json
+
+# Logs
+*.log
+
+# Editors and AI-assistant local settings
+.idea/
+.vscode/
+*.swp
+.claude/settings.local.json
+
+# OS
 .DS_Store
+Thumbs.db
 
 # Garmin's own API spec: kept locally for reference, not redistributed
 docs/garmin-personal-api.openapi.json
