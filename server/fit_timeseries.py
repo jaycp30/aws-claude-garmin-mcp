@@ -243,6 +243,18 @@ def _overlaps(item: dict, from_s: int | None, to_s: int | None) -> bool:
     return (to_s is None or start <= to_s) and (from_s is None or start + dur >= from_s)
 
 
+def coarsen(resolution_s: int, lo: int, hi: int, max_points: int) -> int:
+    """Smallest resolution >= resolution_s whose buckets over [lo, hi] number at most max_points.
+
+    Buckets are aligned to the activity start (t // res), and the window is
+    inclusive, so the count is hi // res - lo // res + 1, not (hi - lo) / res.
+    """
+    res = max(resolution_s, -(-(max(hi - lo, 0) + 1) // max_points))
+    while hi >= lo and hi // res - lo // res + 1 > max_points:
+        res += 1
+    return res
+
+
 def summarize(zip_bytes: bytes, resolution_s: int, from_s: int | None, to_s: int | None,
               max_points: int) -> dict:
     """Full pipeline: zip -> FIT -> segments, laps and a series of at most max_points rows."""
@@ -250,9 +262,7 @@ def summarize(zip_bytes: bytes, resolution_s: int, from_s: int | None, to_s: int
     t0 = _start_time(messages)
     records = messages.get("record_mesgs") or []
     span = max((_offset(r.get("timestamp"), t0) or 0 for r in records), default=0)
-    window = (to_s if to_s is not None else span) - (from_s or 0)
-    # Coarsen the resolution if the requested one would exceed max_points.
-    effective = max(resolution_s, -(-max(window, 1) // max_points))
+    effective = coarsen(resolution_s, from_s or 0, span if to_s is None else min(to_s, span), max_points)
     sport = next((m.get("sport") for m in messages.get("session_mesgs") or [] if m.get("sport")), None)
     factor, cadence_unit = cadence_rule(sport)
     segs = segments(messages, t0, factor)

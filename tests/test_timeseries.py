@@ -186,3 +186,14 @@ def test_cycling_cadence_is_rpm_not_doubled():
     assert out["cadence_unit"] == "rpm"
     assert rows_of(out)[0]["cadence"] == 80.5  # recorded 80 + 0.5, unchanged
     assert out["segments"][0]["cadence"] == 80.0
+
+
+def test_row_cap_holds_with_inclusive_window():
+    out = ft.summarize(as_zip({"x.fit": build_fit(seconds=721)}), 1, 0, 720, 720)  # records at 0..720
+    assert len(out["series"]) <= 720
+
+
+@pytest.mark.parametrize("res,lo,hi,cap", [(1, 0, 720, 720), (10, 7, 26, 2), (1, 0, 0, 1), (15, 0, 4181, 720)])
+def test_coarsen_never_exceeds_cap(res, lo, hi, cap):
+    eff = ft.coarsen(res, lo, hi, cap)
+    assert eff >= res and hi // eff - lo // eff + 1 <= cap
