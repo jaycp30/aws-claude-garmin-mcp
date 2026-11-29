@@ -687,9 +687,13 @@ def get_vo2max(start_date: str | None = None, end_date: str | None = None) -> di
 def get_fitness_age(day: str | None = None) -> dict:
     """Garmin's fitness age vs actual age, the achievable fitness age, and the factors behind it (resting HR, vigorous activity, BMI)."""
     target = parse_day(day, "day") or today_local()
-    data = call_garmin("get_fitness_age", lambda: garmin().fitness_age(target)) or {}
-    if not data:
+    payload = call_garmin("get_fitness_age", lambda: garmin().fitness_age(target))
+    # Garmin's spec documents an array of results, but the live API returns one
+    # object. Accept both, and use the most recently updated entry.
+    rows = [r for r in (payload if isinstance(payload, list) else [payload]) if isinstance(r, dict) and r]
+    if not rows:
         return no_data(target.isoformat())
+    data = max(rows, key=lambda r: str(r.get("lastUpdated") or ""))
     out = pick(data, ["chronologicalAge", "fitnessAge", "achievableFitnessAge", "previousFitnessAge", "lastUpdated"])
     components = {}
     for name, comp in (data.get("components") or {}).items():
