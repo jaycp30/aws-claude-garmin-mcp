@@ -230,6 +230,10 @@ class GarminClient:
     def activity(self, activity_id: int) -> Any:
         return self.get(f"/activity-service/activity/{int(activity_id)}")
 
+    def hr_zones(self) -> Any:
+        """Heart-rate zone sets: one per sport the user configured, plus DEFAULT."""
+        return self.get("/biometric-service/heartRateZones/v2")
+
 
 def _jwt_expiry(token: str, fallback_seconds: int) -> float:
     """Read the `exp` claim (epoch seconds) from a JWT without verifying it.
