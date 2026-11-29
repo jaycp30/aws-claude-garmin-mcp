@@ -222,3 +222,9 @@ def test_malformed_start_time_log_has_no_activity_id(fake, caplog):
     with caplog.at_level("WARNING", logger="garmin-mcp"):
         app.get_activity(987654321)
     assert "malformed_start_time" in caplog.text and "987654321" not in caplog.text
+
+
+@pytest.mark.parametrize("type_key", ["rowing", "indoor_rowing"])
+def test_rowing_uses_rowing_zones_when_configured(type_key):
+    assert app.zone_set_for(type_key, {"DEFAULT": {}, "ROWING": {}}) == "ROWING"
+    assert app.zone_set_for(type_key, {"DEFAULT": {}}) == "DEFAULT"

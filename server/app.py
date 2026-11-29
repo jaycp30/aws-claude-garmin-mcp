@@ -241,7 +241,8 @@ ZONE_CACHE_SECONDS = 900
 _zone_cache: tuple[float, dict[str, dict]] | None = None
 
 # Substring of Garmin's activity typeKey -> the zone set's "sport" value.
-SPORT_ZONE_MATCH = (("running", "RUNNING"), ("cycling", "CYCLING"), ("biking", "CYCLING"), ("swimming", "SWIMMING"))
+SPORT_ZONE_MATCH = (("running", "RUNNING"), ("cycling", "CYCLING"), ("biking", "CYCLING"),
+                    ("swimming", "SWIMMING"), ("rowing", "ROWING"))
 
 
 def _valid_floor(value: Any) -> bool:
