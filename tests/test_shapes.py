@@ -41,6 +41,19 @@ def test_zones_from_floors_gives_inclusive_ranges():
     assert zones["zone_5"] == {"min_bpm": 175, "max_bpm": None}
 
 
+def test_zones_with_missing_floors_are_left_out_not_half_defined():
+    zones = app.zones_from_floors({"zone1Floor": 90, "zone2Floor": 130, "zone3Floor": None,
+                                   "zone4Floor": 160, "zone5Floor": 0})
+    # zone 2 lost its upper bound (zone 3 missing), zone 3 has no floor, zone 5's floor is "not set" (0)
+    assert zones == {"zone_1": {"min_bpm": 90, "max_bpm": 129}}
+
+
+def test_zone_set_with_gaps_gets_a_note(fake):
+    fake.payloads["hr_zones"] = [{"sport": "DEFAULT", "zone1Floor": 95, "zone2Floor": 114}]
+    zset = app.get_hr_zones()["zone_sets"]["DEFAULT"]
+    assert list(zset["zones"]) == ["zone_1"] and "omitted" in zset["note"]
+
+
 @pytest.mark.parametrize("type_key,expected", [
     ("running", "RUNNING"), ("trail_running", "RUNNING"), ("treadmill_running", "RUNNING"),
     ("walking", "DEFAULT"), ("hiking", "DEFAULT"), ("road_biking", "DEFAULT"), (None, "DEFAULT"),

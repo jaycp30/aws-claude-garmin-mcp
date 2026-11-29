@@ -234,13 +234,27 @@ _zone_cache: tuple[float, dict[str, dict]] | None = None
 SPORT_ZONE_MATCH = (("running", "RUNNING"), ("cycling", "CYCLING"), ("biking", "CYCLING"), ("swimming", "SWIMMING"))
 
 
+def _valid_floor(value: Any) -> bool:
+    # Garmin uses 0 (or omits the key) for "not set"; neither is a real bpm.
+    return isinstance(value, (int, float)) and value > 0
+
+
 def zones_from_floors(z: dict) -> dict:
-    """Turn Garmin's zone floors into explicit inclusive bpm ranges: z5 has no upper bound."""
+    """Turn Garmin's zone floors into explicit inclusive bpm ranges; zone 5 has no upper bound.
+
+    A zone is included only when both its bounds are known (for zone 5, just its
+    floor). A half-defined range like {min_bpm: null, max_bpm: 163} would look
+    real next to an activity's zone seconds, so it's left out instead.
+    """
     floors = [z.get(f"zone{i}Floor") for i in range(1, 6)]
     zones = {}
     for i, floor in enumerate(floors):
-        upper = floors[i + 1] - 1 if i < 4 and floors[i + 1] is not None else None
-        zones[f"zone_{i + 1}"] = {"min_bpm": floor, "max_bpm": upper}
+        if not _valid_floor(floor):
+            continue
+        if i == 4:
+            zones["zone_5"] = {"min_bpm": floor, "max_bpm": None}
+        elif _valid_floor(floors[i + 1]):
+            zones[f"zone_{i + 1}"] = {"min_bpm": floor, "max_bpm": floors[i + 1] - 1}
     return zones
 
 
@@ -250,18 +264,23 @@ def hr_zone_sets() -> dict[str, dict]:
     if _zone_cache and time.monotonic() - _zone_cache[0] < ZONE_CACHE_SECONDS:
         return _zone_cache[1]
     raw = call_garmin("hr_zones", lambda: garmin().hr_zones()) or []
-    sets = {
-        z["sport"]: {
+    sets = {}
+    for z in raw:
+        if not (isinstance(z, dict) and z.get("sport")):
+            continue
+        zones = zones_from_floors(z)
+        entry = {
             "sport": z["sport"],
             "method": z.get("trainingMethod"),
             "max_hr_used": z.get("maxHeartRateUsed"),
             "resting_hr_used": z.get("restingHeartRateUsed"),
             # Garmin sends 0 when no lactate threshold is set; 0 bpm isn't a real value.
             "lactate_threshold_hr_used": z.get("lactateThresholdHeartRateUsed") or None,
-            "zones": zones_from_floors(z),
+            "zones": zones,
         }
-        for z in raw if isinstance(z, dict) and z.get("sport")
-    }
+        if len(zones) < 5:
+            entry["note"] = "Garmin omitted some zone floors; zones with unknown bounds are left out."
+        sets[z["sport"]] = entry
     _zone_cache = (time.monotonic(), sets)
     return sets
 
