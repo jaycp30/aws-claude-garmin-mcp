@@ -580,7 +580,13 @@ def _find_listed(activity_id: int, day: str | None) -> dict | None:
     """The activity-list entry for this id, searched on its start date (the list has zone seconds the detail lacks)."""
     if not day:
         return None
-    d = date.fromisoformat(day)
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        # Garmin sent an unexpected start time. Fall back to the detail-only
+        # output (with its explanatory note) instead of failing the whole call.
+        log.warning("get_activity: unparseable startTimeLocal for activity %s", activity_id)
+        return None
     acts = call_garmin("get_activity.list", lambda: garmin().activities(limit=50, start_date=d, end_date=d)) or []
     return next((a for a in acts if a.get("activityId") == activity_id), None)
 

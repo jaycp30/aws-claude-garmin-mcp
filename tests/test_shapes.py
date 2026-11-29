@@ -143,6 +143,15 @@ def test_get_activity_falls_back_to_detail_names(fake):
     assert "zone seconds unavailable" in out["note"].lower()
 
 
+def test_get_activity_survives_malformed_start_time(fake):
+    detail = {**DETAIL_RUN, "summaryDTO": {**DETAIL_RUN["summaryDTO"], "startTimeLocal": "not-a-date"}}
+    fake.payloads["activity"] = detail
+    fake.payloads["activities"] = [LISTED_RUN]
+    out = app.get_activity(111)
+    assert out["activityId"] == 111 and "note" in out  # detail-only fallback, not an error
+    assert not any(c[0] == "activities" for c in fake.calls)  # never searched with a bad date
+
+
 def test_get_activity_unknown_id(fake):
     fake.payloads["activity"] = None
     with pytest.raises(ToolError, match="No activity"):
