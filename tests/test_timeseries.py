@@ -197,3 +197,9 @@ def test_row_cap_holds_with_inclusive_window():
 def test_coarsen_never_exceeds_cap(res, lo, hi, cap):
     eff = ft.coarsen(res, lo, hi, cap)
     assert eff >= res and hi // eff - lo // eff + 1 <= cap
+
+
+def test_exact_transition_window_returns_only_the_new_segment(run_zip):
+    out = ft.summarize(run_zip, 1, 60, 60, 720)  # run covers [0, 60), walk starts at 60
+    assert [s["type"] for s in out["segments"]] == ["walk"]
+    assert rows_of(out)[0]["segment"] == "walk"

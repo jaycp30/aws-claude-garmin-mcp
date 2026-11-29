@@ -240,7 +240,8 @@ def _overlaps(item: dict, from_s: int | None, to_s: int | None) -> bool:
     start, dur = item.get("start_s"), item.get("duration_s")
     if start is None or dur is None:
         return True
-    return (to_s is None or start <= to_s) and (from_s is None or start + dur >= from_s)
+    # Segments and laps cover [start, start + dur), matching _segment_at; the window is inclusive.
+    return (to_s is None or start <= to_s) and (from_s is None or start + dur > from_s)
 
 
 def coarsen(resolution_s: int, lo: int, hi: int, max_points: int) -> int:
