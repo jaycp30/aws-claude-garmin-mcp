@@ -18,6 +18,16 @@ Tick an item once you can explain it in your own words, not just recognise it.
 - [ ] **401 with an Active key:** the Keychain prompt truncated the key at 128 characters. The lesson: a suspiciously round length means truncation.
 - [ ] **406 Not Acceptable:** the token endpoint returns `text/plain`. We asked for JSON and the server refused. The lesson: look at an undocumented response before writing a parser for it.
 
+## The two deploy bugs (remote MCP server)
+- [ ] **Stack rolled back:** API Gateway requires `$context.requestId` in a custom access-log format. Lint can't catch it; only the service does, at create time. A stack in `ROLLBACK_COMPLETE` must be deleted before redeploying.
+- [ ] **GET /mcp hung for 29 s:** the SDK opens a server-to-client stream on GET even in stateless mode. The spec-compliant fix is to answer 405. Why is the 405 check placed *after* the auth check, not before it?
+
+## Design decisions in `server/app.py` and `template.yaml`
+- [ ] Why a bearer header instead of OAuth for a single user, and what would make OAuth worth it.
+- [ ] Why the tool output uses an **allowlist** of fields, not a blocklist: Garmin added GPS to the activity detail, and an allowlist excluded it without anyone noticing it was there.
+- [ ] Why the Lambda environment holds SSM parameter *names*, not secret values.
+- [ ] Why `deploy.sh` checks the account ID and not the alias (the alias was just renamed).
+
 ## Design decisions in `garmin_client.py`
 - [ ] The key comes from the env var first, then Keychain: env for consistency with your rules, Keychain as a fallback that doesn't live in the repo.
 - [ ] `_check_range` fails *before* the network call when a date range breaks Garmin's per-call limit (28 or 31 days), so you get a clear error instead of a vague 400.
