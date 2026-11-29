@@ -682,6 +682,10 @@ def get_hr_zones() -> dict:
     return {"count": len(sets), "zone_sets": sets}
 
 
+# MaxMetDTO's estimate sources -> output kind. "generic" is the running/walking estimate.
+VO2MAX_SOURCES = (("generic", "running"), ("cycling", "cycling"), ("rowing", "rowing"))
+
+
 @mcp.tool()
 def get_vo2max(start_date: str | None = None, end_date: str | None = None) -> dict:
     """VO2 max estimates (ml/kg/min) in the range, one record per update Garmin made (not per day). Default last 90 days, max 366."""
@@ -689,12 +693,12 @@ def get_vo2max(start_date: str | None = None, end_date: str | None = None) -> di
     rows = call_garmin("get_vo2max", lambda: garmin().vo2max_range(start, end)) or []
     out = []
     for r in rows:
-        for kind in ("generic", "cycling"):  # "generic" is the running/walking estimate
-            v = r.get(kind) if isinstance(r, dict) else None
-            if v and v.get("calendarDate"):
+        for source, kind in VO2MAX_SOURCES:
+            v = r.get(source) if isinstance(r, dict) else None
+            if isinstance(v, dict) and v.get("calendarDate"):
                 out.append({
                     "date": v["calendarDate"],
-                    "kind": "running" if kind == "generic" else "cycling",
+                    "kind": kind,
                     **pick(v, ["vo2MaxPreciseValue", "vo2MaxValue"]),
                 })
     out.sort(key=lambda x: (x["date"], x["kind"]))

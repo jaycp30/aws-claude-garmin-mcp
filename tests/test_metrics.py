@@ -116,3 +116,11 @@ def test_fitness_age_accepts_documented_array_and_uses_newest(fake):
 def test_fitness_age_empty_is_no_data(fake):
     fake.payloads["fitness_age"] = []
     assert app.get_fitness_age("2026-11-29")["note"] == "no data"
+
+
+def test_vo2max_keeps_rowing_estimate(fake):
+    fake.payloads["vo2max_range"] = [
+        {"generic": None, "cycling": None, "rowing": {"calendarDate": "2026-11-20", "vo2MaxPreciseValue": 48.1}},
+    ]
+    out = app.get_vo2max("2026-11-01", "2026-11-29")
+    assert out["estimates"] == [{"date": "2026-11-20", "kind": "rowing", "vo2MaxPreciseValue": 48.1}]
