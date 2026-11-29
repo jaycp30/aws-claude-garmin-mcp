@@ -37,3 +37,13 @@ Tick an item once you can explain it in your own words, not just recognise it.
 ## Broader context
 - [ ] Why the iPhone needs a *remote* MCP server: the phone app can't reach scripts on your Mac.
 - [ ] Why that server must require sign-in: the endpoint would hand out health data to anyone who finds the URL.
+
+## Richer data (phases 1–3, three branches)
+- [ ] Why a tool that returns a bare list confused the chat client, and why every tool now returns one JSON object. (The SDK sends one content block per list item, and parallel calls interleave them.)
+- [ ] Why range tools fill in every date with `"no data"`: Garmin sends empty placeholders for some missing days and leaves others out, so "no record" can't be told from "not returned" without it.
+- [ ] Why a walk's zone seconds didn't match your running zones: Garmin uses one zone set per sport (RUNNING) and DEFAULT for everything else. Each activity now names its set.
+- [ ] Why Training Status, acute load and Load Focus aren't available: they aren't in the Personal API at all. Getting them would need the unofficial web API and your Garmin password.
+- [ ] Why run/walk detection uses Garmin's split messages and not the per-second records (the records say "running" through every walk break).
+- [ ] Why the series is sent as comma-separated strings: the JSON is pretty-printed, so arrays put every number on its own line (50 KB vs 28 KB for one run).
+- [ ] Why the FIT zip is size-checked before and while unzipping, not just trusted (a zip bomb could exhaust the Lambda's memory).
+- [ ] Why the FIT cache lives only inside a warm Lambda, and what happens on a cold start.

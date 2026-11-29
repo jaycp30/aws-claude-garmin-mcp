@@ -68,6 +68,9 @@ class FakeGarmin:
     def spo2(self, day):
         return self._ret("spo2", day)
 
+    def activity_fit(self, activity_id):
+        return self._ret("activity_fit", activity_id)
+
 
 ZONES = [
     {"sport": "DEFAULT", "trainingMethod": "HR_MAX", "maxHeartRateUsed": 190,

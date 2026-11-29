@@ -49,23 +49,48 @@ flowchart TB
 
 ## Tools
 
+Daily health:
+
 | Tool | What it returns | Range limit |
 |---|---|---|
-| `get_daily_summary` | Steps, calories, resting HR, stress, Body Battery, intensity minutes for one day | 1 day |
-| `get_sleep` | Duration, deep/light/REM/awake minutes, sleep score, sleep HR, respiration | 31 days |
-| `get_hrv` | Last-night average, weekly average, baseline, status | — |
+| `get_daily_summary` | Steps, calories, resting HR, stress, Body Battery, intensity minutes and the watch's last sync time for one day | 1 day |
+| `get_sleep` | Duration, deep/light/REM/awake minutes, sleep score, sleep HR, respiration, sleep need and recommended bedtime | 31 days |
+| `get_hrv` | Last-night average and 5-minute high, weekly average, baseline, status | — |
 | `get_body_battery` | Charged, drained, lowest, highest, latest | 31 days |
 | `get_stress` | Average stress, minutes at rest/low/medium/high | 28 days |
 | `get_steps` | Steps, distance, step goal | 28 days |
-| `list_activities` | Recent workouts: type, distance, duration, HR, training effect | 50 per call |
-| `get_activity` | Summary metrics for one workout | — |
+| `get_daily_heart_rate` | Resting/min/max plus average, min and max per time bucket (default 15 min) | 1 day |
+| `get_spo2` | Pulse Ox average, lowest, latest, sleep and 7-day averages, hourly values | 1 day |
+
+Fitness:
+
+| Tool | What it returns | Range limit |
+|---|---|---|
+| `get_vo2max` | VO2 max estimates, one per update | 366 days |
+| `get_fitness_age` | Fitness age, achievable fitness age and the factors behind them | 1 day |
+| `get_hr_zones` | Your heart-rate zone sets in bpm, per sport plus DEFAULT | — |
+
+Workouts:
+
+| Tool | What it returns | Range limit |
+|---|---|---|
+| `list_activities` | Recent workouts: type, distance, duration, HR, training effect, seconds in each HR zone | 50 per call |
+| `get_activity` | Everything in the list entry, plus running dynamics, power, fastest splits, your RPE and feel, and run/walk totals | — |
+| `get_activity_timeseries` | From the workout's FIT file: every run/walk segment, every lap, and HR, cadence, pace, power, distance and altitude over time | 720 rows per call |
+
+Range tools return one record per date, and a day without data says so (`"note": "no data"`), so a missed night is never confused with a missing record. Every activity names the HR zone set its zone seconds were counted against: Garmin uses your sport's zones for that sport (e.g. RUNNING) and DEFAULT for everything else, walks included.
+
+`get_activity_timeseries` downsamples per-second data into buckets (15 s by default). To look closely at one moment, such as heart rate right after each walk-to-run restart, pass `from_second` and `to_second` with `resolution_seconds=1`.
+
+Garmin's Personal API has no Training Status, acute load, Load Focus, recovery time or Training Readiness, so this server can't provide them.
 
 Dates are `YYYY-MM-DD`. If you leave them out, `get_daily_summary` covers today, the range tools cover the last 7 days, and `list_activities` returns the 10 most recent workouts. "Today" is calculated in your time zone (the `UserTimezone` parameter), not in UTC on the server.
 
 ## Privacy and security choices
 
 - Read-only: no tool writes to Garmin.
-- Output allowlist: each tool returns only named fields. GPS tracks, coordinates, your name and photo URLs never leave the server, and a field Garmin adds later stays hidden until you choose to expose it.
+- Output allowlist: each tool returns only named fields. GPS tracks, coordinates, your name and photo URLs never leave the server, and a field Garmin adds later stays hidden until you choose to expose it. The FIT parser reads only named, non-GPS fields, and a test checks that fake coordinates in a FIT file never reach the output.
+- FIT downloads are size-checked before unzipping (32 MB cap), so a malformed or hostile zip can't exhaust the Lambda's memory.
 - No secrets in code or in the Lambda environment. The Lambda holds only the *names* of two SSM SecureStrings, and its IAM role can read only those two parameters.
 - The secret check is constant-time (`hmac.compare_digest`), so response timing doesn't leak the secret.
 - Throttling at 5 requests/s (burst 10) limits cost and abuse if the URL ever leaks.
@@ -80,10 +105,13 @@ Dates are `YYYY-MM-DD`. If you leave them out, `get_daily_summary` covers today,
 ├── samconfig.toml           # pinned stack name, region and profile
 ├── deploy.sh                # account guard + SSM check, then sam validate/build/deploy
 ├── server/
-│   ├── app.py               # MCP server: bearer auth, 405 for non-POST, the 8 tools
+│   ├── app.py               # MCP server: bearer auth, 405 for non-POST, the 14 tools
 │   ├── garmin_client.py     # Garmin Personal API client, also a CLI (smoke / get)
-│   ├── requirements.txt     # mcp, uvicorn, tzdata (pinned)
+│   ├── fit_timeseries.py    # FIT file -> run/walk segments, laps, GPS-free time series
+│   ├── requirements.txt     # mcp, uvicorn, tzdata, garmin-fit-sdk (pinned)
 │   └── run.sh               # Lambda entry point: starts uvicorn for the Web Adapter
+├── tests/                   # pytest suite, synthetic data only (no real health data)
+├── requirements-dev.txt     # server requirements + pytest
 ├── docs/
 │   └── connector-plan.md    # design decisions, alternatives considered, cost
 └── understanding.md         # learning checklist: the bugs hit and why each design choice
@@ -173,6 +201,12 @@ To run the MCP server locally on port 8080, with any test secret:
 cd server && pip install -r requirements.txt && MCP_BEARER_SECRET=local-test ./run.sh
 ```
 
+To run the tests (they use synthetic data and need no Garmin key or AWS access):
+
+```bash
+pip install -r requirements-dev.txt && python -m pytest tests
+```
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -192,6 +226,7 @@ At personal use it costs well under $1/month: Lambda and API Gateway charge per 
 - [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)
 - [AWS Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter)
 - [AWS SAM](https://aws.amazon.com/serverless/sam/)
+- [Garmin FIT Python SDK](https://github.com/garmin/fit-python-sdk), under Garmin's FIT Protocol License
 - [Garmin Connect Developer Program](https://developer.garmin.com/gc-developer-program/overview/)
 
 ## Disclaimer

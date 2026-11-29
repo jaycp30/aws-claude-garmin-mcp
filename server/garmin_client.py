@@ -64,6 +64,10 @@ HTTP_TIMEOUT_SECONDS = 30
 class GarminAPIError(RuntimeError):
     """Raised for any non-success response, with the status and a short body excerpt."""
 
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status  # HTTP status, or None for network errors
+
 
 def read_api_key() -> str:
     """Return the API key: GARMIN_API_KEY env var if set, else the Keychain item."""
@@ -127,7 +131,7 @@ def _request(method: str, url: str, headers: dict[str, str]) -> tuple[int, bytes
             return resp.status, resp.read()
     except urllib.error.HTTPError as err:
         body = err.read()[:500].decode("utf-8", errors="replace")
-        raise GarminAPIError(f"{method} {url} -> HTTP {err.code}: {body}") from None
+        raise GarminAPIError(f"{method} {url} -> HTTP {err.code}: {body}", status=err.code) from None
     except urllib.error.URLError as err:
         raise GarminAPIError(f"{method} {url} -> network error: {err.reason}") from None
 
@@ -246,6 +250,12 @@ class GarminClient:
     def daily_heart_rate(self, day: date) -> Any:
         """All-day heart rate: [epoch_ms, bpm] pairs, about every 2 minutes."""
         return self.get("/wellness-service/wellness/dailyHeartRate", {"date": day.isoformat()})
+
+    def activity_fit(self, activity_id: int) -> bytes:
+        """The activity's original FIT file, as Garmin's download zip (bytes, not JSON)."""
+        headers = {**self._auth_header(), "Accept": "application/octet-stream, application/zip, */*"}
+        _, body = _request("GET", f"{self._base}/download-service/files/activity/{int(activity_id)}", headers)
+        return body
 
     def spo2(self, day: date) -> Any:
         """Pulse-ox summary and hourly averages for one day (empty if Pulse Ox is off)."""

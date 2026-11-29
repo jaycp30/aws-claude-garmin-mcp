@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import time
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -41,6 +42,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
+import fit_timeseries
 from garmin_client import GarminAPIError, GarminClient
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
@@ -210,6 +212,8 @@ def call_garmin(label: str, fn: Any) -> Any:
         raise ToolError(str(err)) from None
     except GarminAPIError as err:
         log.error("tool=%s garmin_error=%s", label, err)
+        if err.status == 404:
+            raise ToolError("Garmin has no such item. Check the id or date.") from None
         raise ToolError("Garmin request failed. Try again shortly or narrow the date range.") from None
     finally:
         log.info("tool=%s ms=%d", label, (time.monotonic() - started) * 1000)
@@ -585,8 +589,8 @@ def _find_listed(activity_id: int, day: str | None) -> dict | None:
 def get_activity(activity_id: int) -> dict:
     """Everything list_activities has for one workout (same field names, HR-zone seconds) plus running dynamics, power, fastest splits, your RPE/feel and run/walk split totals. No GPS track.
 
-    split_summaries gives totals per segment type (e.g. all run vs all walk segments),
-    not each individual segment.
+    split_summaries gives totals per segment type (e.g. all run vs all walk segments);
+    get_activity_timeseries has each individual segment and second-by-second data.
     """
     activity_id = int(activity_id)
     data = call_garmin("get_activity", lambda: garmin().activity(activity_id)) or {}
@@ -716,6 +720,61 @@ def get_spo2(day: str | None = None) -> dict:
         out["hourly"] = hourly
     if len(out) == 1:
         return {**no_data(target.isoformat()), "hint": "Pulse Ox may be off on the watch, or it hasn't synced."}
+    return out
+
+
+# Downloads are ~150 KB; keep the last few so zooming into one workout with
+# several calls doesn't re-download it. Per warm Lambda only.
+FIT_CACHE_SIZE = 3
+MAX_SERIES_POINTS = 720
+_fit_cache: OrderedDict[int, bytes] = OrderedDict()
+
+
+def _activity_fit(activity_id: int) -> bytes:
+    if activity_id in _fit_cache:
+        _fit_cache.move_to_end(activity_id)
+        return _fit_cache[activity_id]
+    data = call_garmin("get_activity_timeseries", lambda: garmin().activity_fit(activity_id))
+    _fit_cache[activity_id] = data
+    while len(_fit_cache) > FIT_CACHE_SIZE:
+        _fit_cache.popitem(last=False)
+    return data
+
+
+@mcp.tool()
+def get_activity_timeseries(
+    activity_id: int,
+    resolution_seconds: int = 15,
+    from_second: int | None = None,
+    to_second: int | None = None,
+) -> dict:
+    """Inside one workout, from its FIT file: every run/walk segment in order, every lap, and a time series of heart rate, cadence, speed/pace, power, distance and altitude. No GPS.
+
+    Each series entry is one comma-separated row in series_columns order (t_s = seconds
+    since start; segment = run/walk/stand in run/walk workouts; empty = no reading).
+    Default 15-second buckets, at most 720 rows. To zoom in (e.g. HR right after each
+    walk-to-run restart), pass from_second/to_second with resolution_seconds=1; only
+    the segments and laps inside that window are returned.
+    """
+    activity_id = int(activity_id)
+    resolution = int(resolution_seconds)
+    if not 1 <= resolution <= 600:
+        raise ToolError("resolution_seconds must be between 1 and 600.")
+    if (from_second is not None and from_second < 0) or (to_second is not None and to_second < 0):
+        raise ToolError("from_second and to_second must be 0 or more.")
+    if from_second is not None and to_second is not None and from_second >= to_second:
+        raise ToolError("from_second must be less than to_second.")
+    raw = _activity_fit(activity_id)
+    started = time.monotonic()
+    try:
+        out = fit_timeseries.summarize(raw, resolution, from_second, to_second, MAX_SERIES_POINTS)
+    except fit_timeseries.FitError as err:
+        _fit_cache.pop(activity_id, None)
+        raise ToolError(str(err)) from None
+    log.info("tool=get_activity_timeseries parse_ms=%d", (time.monotonic() - started) * 1000)
+    out = {"activityId": activity_id, **{k: v for k, v in out.items() if v is not None}}
+    if from_second is not None or to_second is not None:
+        out["window"] = {"from_second": from_second, "to_second": to_second}
     return out
 
 

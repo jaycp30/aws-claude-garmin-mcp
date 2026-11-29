@@ -147,3 +147,14 @@ def test_get_activity_unknown_id(fake):
     fake.payloads["activity"] = None
     with pytest.raises(ToolError, match="No activity"):
         app.get_activity(999)
+
+
+def test_garmin_404_becomes_not_found(fake):
+    from garmin_client import GarminAPIError
+
+    def missing(_id):
+        raise GarminAPIError("GET x -> HTTP 404: {}", status=404)
+
+    fake.payloads["activity"] = missing
+    with pytest.raises(ToolError, match="no such item"):
+        app.get_activity(1)
