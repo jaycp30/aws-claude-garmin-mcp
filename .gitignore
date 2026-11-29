@@ -13,3 +13,6 @@ __pycache__/
 
 # macOS
 .DS_Store
+
+# Garmin's own API spec: kept locally for reference, not redistributed
+docs/garmin-personal-api.openapi.json

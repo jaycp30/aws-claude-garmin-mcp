@@ -16,7 +16,9 @@ How auth works (per developer.garmin.com/gc-developer-program/personal/):
 The token is kept in memory only, so each run of this script fetches a fresh
 one. That avoids writing a live credential to disk.
 
-Endpoint reference: docs/garmin-personal-api.openapi.json (Garmin's own spec).
+Endpoint reference: Garmin's Personal API docs at
+https://developer.garmin.com/gc-developer-program/personal/ (their spec isn't
+redistributed in this repo).
 
 Usage:
   python3 server/garmin_client.py smoke [--days N]      quick end-to-end check

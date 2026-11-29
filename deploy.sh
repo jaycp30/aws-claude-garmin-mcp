@@ -6,7 +6,9 @@
 # resources in someone else's account.
 set -euo pipefail
 
-EXPECTED_ACCOUNT="<YOUR_AWS_ACCOUNT_ID>"
+# Your AWS account ID comes from the environment so it stays out of the repo,
+# e.g. export EXPECTED_ACCOUNT_ID=123456789012. Without it the script refuses to run.
+EXPECTED_ACCOUNT="${EXPECTED_ACCOUNT_ID:?Set EXPECTED_ACCOUNT_ID to your AWS account ID}"
 PROFILE="default"
 REGION="ap-northeast-1"
 
