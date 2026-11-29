@@ -412,6 +412,13 @@ HRV_NO_BASELINE = (
 )
 
 
+def _hrv_baseline(raw: Any) -> dict | None:
+    """Garmin's BaselineScoreDTO, limited to its four documented fields (allowlist, like everything else)."""
+    if not isinstance(raw, dict):
+        return None
+    return pick(raw, ["lowUpper", "balancedLow", "balancedUpper", "markerValue"]) or None
+
+
 @mcp.tool()
 def get_hrv(start_date: str | None = None, end_date: str | None = None) -> dict:
     """Nightly heart-rate variability, one record per date: last-night average and 5-min high, weekly average, baseline, status."""
@@ -427,7 +434,7 @@ def get_hrv(start_date: str | None = None, end_date: str | None = None) -> dict:
             "last_night_5min_high": s.get("lastNight5MinHigh"),
             # Kept as explicit nulls (not dropped) so "no baseline yet" is visible.
             "weekly_avg": s.get("weeklyAvg"),
-            "baseline": s.get("baseline"),
+            "baseline": _hrv_baseline(s.get("baseline")),
             "status": s.get("status"),
             "feedback": s.get("feedbackPhrase"),
         }

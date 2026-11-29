@@ -180,3 +180,13 @@ def test_garmin_404_becomes_not_found(fake):
     fake.payloads["activity"] = missing
     with pytest.raises(ToolError, match="no such item"):
         app.get_activity(1)
+
+
+def test_hrv_baseline_is_allowlisted(fake):
+    fake.payloads["hrv_range"] = {"hrvSummaries": [{
+        "calendarDate": "2026-11-23", "lastNightAvg": 60, "weeklyAvg": 58, "status": "BALANCED",
+        "baseline": {"lowUpper": 50, "balancedLow": 55, "balancedUpper": 70, "markerValue": 0.4,
+                     "ownerFullName": "Someone"},
+    }]}
+    night = app.get_hrv("2026-11-23", "2026-11-23")["days"][0]
+    assert night["baseline"] == {"lowUpper": 50, "balancedLow": 55, "balancedUpper": 70, "markerValue": 0.4}
