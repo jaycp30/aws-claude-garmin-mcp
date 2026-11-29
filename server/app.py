@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import time
+from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -41,13 +42,17 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
-from garmin_client import GarminAPIError, GarminClient
+import fit_timeseries
+from garmin_client import GarminAPIError, GarminClient, GarminDeadlineError, request_deadline
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 log = logging.getLogger("garmin-mcp")
 
 USER_TZ = ZoneInfo(os.environ.get("USER_TIMEZONE", "Asia/Manila"))
 DEFAULT_RANGE_DAYS = 7
+# Total time all Garmin calls in one MCP request may take. Lambda stops at 29 s
+# (template.yaml); the rest is headroom for parsing and sending a clean error.
+REQUEST_BUDGET_SECONDS = 24
 
 
 # ---------------------------------------------------------------------------
@@ -119,7 +124,9 @@ class BearerAuth:
             await _send_json(send, 405, {"error": "method not allowed"}, extra=[(b"allow", b"POST")])
             return
 
-        await self.app(scope, receive, send)
+        # One time budget for every Garmin call this request makes (see garmin_client).
+        with request_deadline(REQUEST_BUDGET_SECONDS):
+            await self.app(scope, receive, send)
 
 
 async def _send_json(send: Any, status: int, body: dict, extra: list | None = None) -> None:
@@ -208,8 +215,15 @@ def call_garmin(label: str, fn: Any) -> Any:
         return fn()
     except ValueError as err:  # our own range-limit checks
         raise ToolError(str(err)) from None
+    # Log the tool and HTTP status only. The error text carries the Garmin URL
+    # (dates, activity ids) and part of the response body, which stay out of logs.
+    except GarminDeadlineError:
+        log.error("tool=%s garmin_error=timeout", label)
+        raise ToolError("Garmin is responding slowly; try again or ask for less data.") from None
     except GarminAPIError as err:
-        log.error("tool=%s garmin_error=%s", label, err)
+        log.error("tool=%s garmin_error=http status=%s", label, err.status if err.status is not None else "network")
+        if err.status == 404:
+            raise ToolError("Garmin has no such item. Check the id or date.") from None
         raise ToolError("Garmin request failed. Try again shortly or narrow the date range.") from None
     finally:
         log.info("tool=%s ms=%d", label, (time.monotonic() - started) * 1000)
@@ -227,16 +241,31 @@ ZONE_CACHE_SECONDS = 900
 _zone_cache: tuple[float, dict[str, dict]] | None = None
 
 # Substring of Garmin's activity typeKey -> the zone set's "sport" value.
-SPORT_ZONE_MATCH = (("running", "RUNNING"), ("cycling", "CYCLING"), ("biking", "CYCLING"), ("swimming", "SWIMMING"))
+SPORT_ZONE_MATCH = (("running", "RUNNING"), ("cycling", "CYCLING"), ("biking", "CYCLING"),
+                    ("swimming", "SWIMMING"), ("rowing", "ROWING"))
+
+
+def _valid_floor(value: Any) -> bool:
+    # Garmin uses 0 (or omits the key) for "not set"; neither is a real bpm.
+    return isinstance(value, (int, float)) and value > 0
 
 
 def zones_from_floors(z: dict) -> dict:
-    """Turn Garmin's zone floors into explicit inclusive bpm ranges: z5 has no upper bound."""
+    """Turn Garmin's zone floors into explicit inclusive bpm ranges; zone 5 has no upper bound.
+
+    A zone is included only when both its bounds are known (for zone 5, just its
+    floor). A half-defined range like {min_bpm: null, max_bpm: 163} would look
+    real next to an activity's zone seconds, so it's left out instead.
+    """
     floors = [z.get(f"zone{i}Floor") for i in range(1, 6)]
     zones = {}
     for i, floor in enumerate(floors):
-        upper = floors[i + 1] - 1 if i < 4 and floors[i + 1] is not None else None
-        zones[f"zone_{i + 1}"] = {"min_bpm": floor, "max_bpm": upper}
+        if not _valid_floor(floor):
+            continue
+        if i == 4:
+            zones["zone_5"] = {"min_bpm": floor, "max_bpm": None}
+        elif _valid_floor(floors[i + 1]):
+            zones[f"zone_{i + 1}"] = {"min_bpm": floor, "max_bpm": floors[i + 1] - 1}
     return zones
 
 
@@ -246,18 +275,23 @@ def hr_zone_sets() -> dict[str, dict]:
     if _zone_cache and time.monotonic() - _zone_cache[0] < ZONE_CACHE_SECONDS:
         return _zone_cache[1]
     raw = call_garmin("hr_zones", lambda: garmin().hr_zones()) or []
-    sets = {
-        z["sport"]: {
+    sets = {}
+    for z in raw:
+        if not (isinstance(z, dict) and z.get("sport")):
+            continue
+        zones = zones_from_floors(z)
+        entry = {
             "sport": z["sport"],
             "method": z.get("trainingMethod"),
             "max_hr_used": z.get("maxHeartRateUsed"),
             "resting_hr_used": z.get("restingHeartRateUsed"),
             # Garmin sends 0 when no lactate threshold is set; 0 bpm isn't a real value.
             "lactate_threshold_hr_used": z.get("lactateThresholdHeartRateUsed") or None,
-            "zones": zones_from_floors(z),
+            "zones": zones,
         }
-        for z in raw if isinstance(z, dict) and z.get("sport")
-    }
+        if len(zones) < 5:
+            entry["note"] = "Garmin omitted some zone floors; zones with unknown bounds are left out."
+        sets[z["sport"]] = entry
     _zone_cache = (time.monotonic(), sets)
     return sets
 
@@ -304,9 +338,11 @@ mcp = MCPServer(
     name="garmin",
     instructions=(
         "Read-only access to the user's own Garmin Connect health and activity data. "
-        "Dates are YYYY-MM-DD in the user's local time zone; omit them for the last 7 days. "
-        "Range tools return one record per date; a day marked 'no data' usually means the "
-        "watch wasn't worn or hasn't synced (get_daily_summary shows the last sync time). "
+        "Dates are YYYY-MM-DD in the user's local time zone. The daily range tools (sleep, "
+        "HRV, Body Battery, stress, steps) default to the last 7 days and return one record "
+        "per date; a day marked 'no data' usually means the watch wasn't worn or hasn't "
+        "synced (get_daily_summary shows the last sync time). get_vo2max is different: it "
+        "defaults to the last 90 days and returns one record per Garmin update, not per day. "
         "Activity HR-zone seconds are counted against the zone set named in hr_zone_set."
     ),
 )
@@ -389,9 +425,16 @@ HRV_NO_BASELINE = (
 )
 
 
+def _hrv_baseline(raw: Any) -> dict | None:
+    """Garmin's BaselineScoreDTO, limited to its four documented fields (allowlist, like everything else)."""
+    if not isinstance(raw, dict):
+        return None
+    return pick(raw, ["lowUpper", "balancedLow", "balancedUpper", "markerValue"]) or None
+
+
 @mcp.tool()
 def get_hrv(start_date: str | None = None, end_date: str | None = None) -> dict:
-    """Nightly heart-rate variability, one record per date: last-night average and 5-min high, weekly average, baseline, status."""
+    """Nightly heart-rate variability, one record per date: last-night average and 5-min high, weekly average, baseline, status. Max 366 days."""
     start, end = parse_range(start_date, end_date)
     data = call_garmin("get_hrv", lambda: garmin().hrv_range(start, end)) or {}
     by_date = {}
@@ -404,7 +447,7 @@ def get_hrv(start_date: str | None = None, end_date: str | None = None) -> dict:
             "last_night_5min_high": s.get("lastNight5MinHigh"),
             # Kept as explicit nulls (not dropped) so "no baseline yet" is visible.
             "weekly_avg": s.get("weeklyAvg"),
-            "baseline": s.get("baseline"),
+            "baseline": _hrv_baseline(s.get("baseline")),
             "status": s.get("status"),
             "feedback": s.get("feedbackPhrase"),
         }
@@ -576,7 +619,13 @@ def _find_listed(activity_id: int, day: str | None) -> dict | None:
     """The activity-list entry for this id, searched on its start date (the list has zone seconds the detail lacks)."""
     if not day:
         return None
-    d = date.fromisoformat(day)
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        # Garmin sent an unexpected start time. Fall back to the detail-only
+        # output (with its explanatory note) instead of failing the whole call.
+        log.warning("tool=get_activity malformed_start_time")
+        return None
     acts = call_garmin("get_activity.list", lambda: garmin().activities(limit=50, start_date=d, end_date=d)) or []
     return next((a for a in acts if a.get("activityId") == activity_id), None)
 
@@ -585,8 +634,8 @@ def _find_listed(activity_id: int, day: str | None) -> dict | None:
 def get_activity(activity_id: int) -> dict:
     """Everything list_activities has for one workout (same field names, HR-zone seconds) plus running dynamics, power, fastest splits, your RPE/feel and run/walk split totals. No GPS track.
 
-    split_summaries gives totals per segment type (e.g. all run vs all walk segments),
-    not each individual segment.
+    split_summaries gives totals per segment type (e.g. all run vs all walk segments);
+    get_activity_timeseries has each individual segment and second-by-second data.
     """
     activity_id = int(activity_id)
     data = call_garmin("get_activity", lambda: garmin().activity(activity_id)) or {}
@@ -635,6 +684,10 @@ def get_hr_zones() -> dict:
     return {"count": len(sets), "zone_sets": sets}
 
 
+# MaxMetDTO's estimate sources -> output kind. "generic" is the running/walking estimate.
+VO2MAX_SOURCES = (("generic", "running"), ("cycling", "cycling"), ("rowing", "rowing"))
+
+
 @mcp.tool()
 def get_vo2max(start_date: str | None = None, end_date: str | None = None) -> dict:
     """VO2 max estimates (ml/kg/min) in the range, one record per update Garmin made (not per day). Default last 90 days, max 366."""
@@ -642,12 +695,12 @@ def get_vo2max(start_date: str | None = None, end_date: str | None = None) -> di
     rows = call_garmin("get_vo2max", lambda: garmin().vo2max_range(start, end)) or []
     out = []
     for r in rows:
-        for kind in ("generic", "cycling"):  # "generic" is the running/walking estimate
-            v = r.get(kind) if isinstance(r, dict) else None
-            if v and v.get("calendarDate"):
+        for source, kind in VO2MAX_SOURCES:
+            v = r.get(source) if isinstance(r, dict) else None
+            if isinstance(v, dict) and v.get("calendarDate"):
                 out.append({
                     "date": v["calendarDate"],
-                    "kind": "running" if kind == "generic" else "cycling",
+                    "kind": kind,
                     **pick(v, ["vo2MaxPreciseValue", "vo2MaxValue"]),
                 })
     out.sort(key=lambda x: (x["date"], x["kind"]))
@@ -658,9 +711,13 @@ def get_vo2max(start_date: str | None = None, end_date: str | None = None) -> di
 def get_fitness_age(day: str | None = None) -> dict:
     """Garmin's fitness age vs actual age, the achievable fitness age, and the factors behind it (resting HR, vigorous activity, BMI)."""
     target = parse_day(day, "day") or today_local()
-    data = call_garmin("get_fitness_age", lambda: garmin().fitness_age(target)) or {}
-    if not data:
+    payload = call_garmin("get_fitness_age", lambda: garmin().fitness_age(target))
+    # Garmin's spec documents an array of results, but the live API returns one
+    # object. Accept both, and use the most recently updated entry.
+    rows = [r for r in (payload if isinstance(payload, list) else [payload]) if isinstance(r, dict) and r]
+    if not rows:
         return no_data(target.isoformat())
+    data = max(rows, key=lambda r: str(r.get("lastUpdated") or ""))
     out = pick(data, ["chronologicalAge", "fitnessAge", "achievableFitnessAge", "previousFitnessAge", "lastUpdated"])
     components = {}
     for name, comp in (data.get("components") or {}).items():
@@ -716,6 +773,63 @@ def get_spo2(day: str | None = None) -> dict:
         out["hourly"] = hourly
     if len(out) == 1:
         return {**no_data(target.isoformat()), "hint": "Pulse Ox may be off on the watch, or it hasn't synced."}
+    return out
+
+
+# Downloads are ~150 KB; keep the last few so zooming into one workout with
+# several calls doesn't re-download it. Per warm Lambda only.
+FIT_CACHE_SIZE = 3
+MAX_SERIES_POINTS = 720
+_fit_cache: OrderedDict[int, bytes] = OrderedDict()
+
+
+def _activity_fit(activity_id: int) -> bytes:
+    if activity_id in _fit_cache:
+        _fit_cache.move_to_end(activity_id)
+        return _fit_cache[activity_id]
+    data = call_garmin("get_activity_timeseries", lambda: garmin().activity_fit(activity_id))
+    _fit_cache[activity_id] = data
+    while len(_fit_cache) > FIT_CACHE_SIZE:
+        _fit_cache.popitem(last=False)
+    return data
+
+
+@mcp.tool()
+def get_activity_timeseries(
+    activity_id: int,
+    resolution_seconds: int = 15,
+    from_second: int | None = None,
+    to_second: int | None = None,
+) -> dict:
+    """Inside one workout, from its FIT file: every run/walk segment in order, every lap, and a time series of heart rate, cadence, speed/pace, power, distance and altitude. No GPS.
+
+    Each series entry is one comma-separated row in series_columns order (t_s = seconds
+    since start; segment = run/walk/stand in run/walk workouts; empty = no reading).
+    Cadence is in cadence_unit: steps/min for running, walking and hiking, rpm for cycling.
+    Default 15-second buckets, at most 720 rows. To zoom in (e.g. HR right after each
+    walk-to-run restart), pass from_second/to_second with resolution_seconds=1. The
+    window includes both ends; only the segments and laps it touches are returned.
+    """
+    activity_id = int(activity_id)
+    resolution = int(resolution_seconds)
+    if not 1 <= resolution <= 600:
+        raise ToolError("resolution_seconds must be between 1 and 600.")
+    if (from_second is not None and from_second < 0) or (to_second is not None and to_second < 0):
+        raise ToolError("from_second and to_second must be 0 or more.")
+    # The window is inclusive at both ends, so from_second == to_second is one second.
+    if from_second is not None and to_second is not None and from_second > to_second:
+        raise ToolError("from_second must not be after to_second.")
+    raw = _activity_fit(activity_id)
+    started = time.monotonic()
+    try:
+        out = fit_timeseries.summarize(raw, resolution, from_second, to_second, MAX_SERIES_POINTS)
+    except fit_timeseries.FitError as err:
+        _fit_cache.pop(activity_id, None)
+        raise ToolError(str(err)) from None
+    log.info("tool=get_activity_timeseries parse_ms=%d", (time.monotonic() - started) * 1000)
+    out = {"activityId": activity_id, **{k: v for k, v in out.items() if v is not None}}
+    if from_second is not None or to_second is not None:
+        out["window"] = {"from_second": from_second, "to_second": to_second}
     return out
 
 

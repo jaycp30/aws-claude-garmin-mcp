@@ -4,3 +4,5 @@ mcp==2.3.0
 uvicorn==0.55.0
 # Lambda's minimal image may not ship the IANA time-zone database; zoneinfo falls back to this.
 tzdata
+# Garmin's official FIT decoder (pure Python, no dependencies), for get_activity_timeseries.
+garmin-fit-sdk==21.222.0

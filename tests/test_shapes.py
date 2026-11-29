@@ -41,6 +41,19 @@ def test_zones_from_floors_gives_inclusive_ranges():
     assert zones["zone_5"] == {"min_bpm": 175, "max_bpm": None}
 
 
+def test_zones_with_missing_floors_are_left_out_not_half_defined():
+    zones = app.zones_from_floors({"zone1Floor": 90, "zone2Floor": 130, "zone3Floor": None,
+                                   "zone4Floor": 160, "zone5Floor": 0})
+    # zone 2 lost its upper bound (zone 3 missing), zone 3 has no floor, zone 5's floor is "not set" (0)
+    assert zones == {"zone_1": {"min_bpm": 90, "max_bpm": 129}}
+
+
+def test_zone_set_with_gaps_gets_a_note(fake):
+    fake.payloads["hr_zones"] = [{"sport": "DEFAULT", "zone1Floor": 95, "zone2Floor": 114}]
+    zset = app.get_hr_zones()["zone_sets"]["DEFAULT"]
+    assert list(zset["zones"]) == ["zone_1"] and "omitted" in zset["note"]
+
+
 @pytest.mark.parametrize("type_key,expected", [
     ("running", "RUNNING"), ("trail_running", "RUNNING"), ("treadmill_running", "RUNNING"),
     ("walking", "DEFAULT"), ("hiking", "DEFAULT"), ("road_biking", "DEFAULT"), (None, "DEFAULT"),
@@ -143,7 +156,75 @@ def test_get_activity_falls_back_to_detail_names(fake):
     assert "zone seconds unavailable" in out["note"].lower()
 
 
+def test_get_activity_survives_malformed_start_time(fake):
+    detail = {**DETAIL_RUN, "summaryDTO": {**DETAIL_RUN["summaryDTO"], "startTimeLocal": "not-a-date"}}
+    fake.payloads["activity"] = detail
+    fake.payloads["activities"] = [LISTED_RUN]
+    out = app.get_activity(111)
+    assert out["activityId"] == 111 and "note" in out  # detail-only fallback, not an error
+    assert not any(c[0] == "activities" for c in fake.calls)  # never searched with a bad date
+
+
 def test_get_activity_unknown_id(fake):
     fake.payloads["activity"] = None
     with pytest.raises(ToolError, match="No activity"):
         app.get_activity(999)
+
+
+def test_garmin_404_becomes_not_found(fake):
+    from garmin_client import GarminAPIError
+
+    def missing(_id):
+        raise GarminAPIError("GET x -> HTTP 404: {}", status=404)
+
+    fake.payloads["activity"] = missing
+    with pytest.raises(ToolError, match="no such item"):
+        app.get_activity(1)
+
+
+def test_hrv_baseline_is_allowlisted(fake):
+    fake.payloads["hrv_range"] = {"hrvSummaries": [{
+        "calendarDate": "2026-11-23", "lastNightAvg": 60, "weeklyAvg": 58, "status": "BALANCED",
+        "baseline": {"lowUpper": 50, "balancedLow": 55, "balancedUpper": 70, "markerValue": 0.4,
+                     "ownerFullName": "Someone"},
+    }]}
+    night = app.get_hrv("2026-11-23", "2026-11-23")["days"][0]
+    assert night["baseline"] == {"lowUpper": 50, "balancedLow": 55, "balancedUpper": 70, "markerValue": 0.4}
+
+
+def test_hrv_rejects_huge_range_before_calling_garmin(monkeypatch):
+    import garmin_client
+    client = garmin_client.GarminClient(api_key="unused")
+    monkeypatch.setattr(app, "_client", client)
+    monkeypatch.setattr(client, "get", lambda *a, **k: pytest.fail("Garmin must not be called"))
+    with pytest.raises(ToolError, match="at most 366"):
+        app.get_hrv("0001-01-01", "9999-12-31")
+
+
+def test_garmin_error_log_has_no_url_or_body(fake, caplog):
+    from garmin_client import GarminAPIError
+
+    def boom(_day):
+        raise GarminAPIError("GET https://example.invalid/x/2026-11-29 -> HTTP 500: private-marker", status=500)
+
+    fake.payloads["daily_summary"] = boom
+    with caplog.at_level("INFO", logger="garmin-mcp"), pytest.raises(ToolError):
+        app.get_daily_summary("2026-11-29")
+    text = caplog.text
+    assert "status=500" in text
+    assert "example.invalid" not in text and "private-marker" not in text and "2026-11-29" not in text
+
+
+def test_malformed_start_time_log_has_no_activity_id(fake, caplog):
+    detail = {**DETAIL_RUN, "activityId": 987654321,
+              "summaryDTO": {**DETAIL_RUN["summaryDTO"], "startTimeLocal": "not-a-date"}}
+    fake.payloads["activity"] = detail
+    with caplog.at_level("WARNING", logger="garmin-mcp"):
+        app.get_activity(987654321)
+    assert "malformed_start_time" in caplog.text and "987654321" not in caplog.text
+
+
+@pytest.mark.parametrize("type_key", ["rowing", "indoor_rowing"])
+def test_rowing_uses_rowing_zones_when_configured(type_key):
+    assert app.zone_set_for(type_key, {"DEFAULT": {}, "ROWING": {}}) == "ROWING"
+    assert app.zone_set_for(type_key, {"DEFAULT": {}}) == "DEFAULT"
