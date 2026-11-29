@@ -60,6 +60,9 @@ def extract_fit(zip_bytes: bytes) -> bytes:
     if not fits:
         raise FitError("The download contained no .fit file.")
     entry = fits[0]
+    if entry.flag_bits & 0x1:
+        # Encrypted entry: zipfile would raise RuntimeError asking for a password.
+        raise FitError("Garmin's download zip is encrypted and can't be read.")
     # Two independent limits on how much we inflate:
     # 1. The declared size, checked before reading. Python's zipfile never returns
     #    more than this, so a header that understates the size gets truncated data
@@ -70,7 +73,7 @@ def extract_fit(zip_bytes: bytes) -> bytes:
     try:
         with zf.open(entry) as fh:
             data = fh.read(MAX_FIT_BYTES + 1)
-    except (zipfile.BadZipFile, zlib.error, EOFError):
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError):
         # Corrupt or tampered archive (bad CRC, truncated or invalid deflate stream).
         raise FitError("Garmin's download zip is corrupt.") from None
     if len(data) > MAX_FIT_BYTES:

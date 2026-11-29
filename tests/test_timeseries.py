@@ -203,3 +203,14 @@ def test_exact_transition_window_returns_only_the_new_segment(run_zip):
     out = ft.summarize(run_zip, 1, 60, 60, 720)  # run covers [0, 60), walk starts at 60
     assert [s["type"] for s in out["segments"]] == ["walk"]
     assert rows_of(out)[0]["segment"] == "walk"
+
+
+def test_encrypted_entry_is_a_fit_error():
+    import struct
+    b = bytearray(as_zip({"x.fit": b"data"}))
+    # Set the "encrypted" general-purpose flag bit in the local and central headers.
+    struct.pack_into("<H", b, 6, struct.unpack_from("<H", b, 6)[0] | 1)
+    cd = b.find(b"PK\x01\x02")
+    struct.pack_into("<H", b, cd + 8, struct.unpack_from("<H", b, cd + 8)[0] | 1)
+    with pytest.raises(ft.FitError, match="encrypted"):
+        ft.extract_fit(bytes(b))
