@@ -1,0 +1,3 @@
+# Local development and tests. The Lambda itself installs only server/requirements.txt.
+-r server/requirements.txt
+pytest==9.2.0
