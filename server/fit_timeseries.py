@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+import zlib
 from typing import Any
 
 from garmin_fit_sdk import Decoder, Stream
@@ -57,10 +58,19 @@ def extract_fit(zip_bytes: bytes) -> bytes:
     if not fits:
         raise FitError("The download contained no .fit file.")
     entry = fits[0]
+    # Two independent limits on how much we inflate:
+    # 1. The declared size, checked before reading. Python's zipfile never returns
+    #    more than this, so a header that understates the size gets truncated data
+    #    and a "Bad CRC-32" error (caught below), never a bigger allocation.
+    # 2. The bounded read. It caps memory even if zipfile's behaviour changed.
     if entry.file_size > MAX_FIT_BYTES:
         raise FitError("The FIT file is too large to process.")
-    with zf.open(entry) as fh:
-        data = fh.read(MAX_FIT_BYTES + 1)  # don't trust the header's size claim alone
+    try:
+        with zf.open(entry) as fh:
+            data = fh.read(MAX_FIT_BYTES + 1)
+    except (zipfile.BadZipFile, zlib.error, EOFError):
+        # Corrupt or tampered archive (bad CRC, truncated or invalid deflate stream).
+        raise FitError("Garmin's download zip is corrupt.") from None
     if len(data) > MAX_FIT_BYTES:
         raise FitError("The FIT file is too large to process.")
     return data

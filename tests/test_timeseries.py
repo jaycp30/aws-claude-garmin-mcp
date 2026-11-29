@@ -129,6 +129,28 @@ def test_rejects_oversized_fit(monkeypatch):
         ft.extract_fit(as_zip({"big.fit": b"\0" * 5000}))  # compresses tiny, inflates past the cap
 
 
+def _with_declared_size(zip_bytes: bytes, size: int) -> bytes:
+    """Rewrite the zip's declared uncompressed size (local header and central directory)."""
+    import struct
+    b = bytearray(zip_bytes)
+    struct.pack_into("<I", b, 22, size)
+    struct.pack_into("<I", b, b.find(b"PK\x01\x02") + 24, size)
+    return bytes(b)
+
+
+def test_understated_size_header_is_rejected_not_inflated():
+    tampered = _with_declared_size(as_zip({"x.fit": b"\0" * 5000}), 100)
+    with pytest.raises(ft.FitError, match="corrupt"):
+        ft.extract_fit(tampered)
+
+
+def test_overstated_size_header_over_cap_is_rejected(monkeypatch):
+    monkeypatch.setattr(ft, "MAX_FIT_BYTES", 1000)
+    tampered = _with_declared_size(as_zip({"x.fit": b"\0" * 10}), 5000)
+    with pytest.raises(ft.FitError, match="too large"):
+        ft.extract_fit(tampered)
+
+
 def test_rejects_corrupt_fit():
     with pytest.raises(ft.FitError, match="decode"):
         ft.summarize(as_zip({"x.fit": b"\x0e\x10garbage-not-a-fit-file"}), 15, None, None, 720)
