@@ -330,14 +330,40 @@ def get_daily_summary(day: str | None = None) -> dict:
     return row if has_values(row, ignore=("calendarDate", "dailyStepGoal", "intensityMinutesGoal")) else no_data(target.isoformat())
 
 
+def hhmm(minutes_after_midnight: int | None) -> str | None:
+    """1310 -> '21:50'. Garmin gives recommended bedtimes as minutes after midnight."""
+    if minutes_after_midnight is None:
+        return None
+    m = int(minutes_after_midnight) % (24 * 60)
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def _sleep_need(night: dict) -> dict:
+    """Garmin's sleep-need estimate for that night. Present even on nights with no sleep recorded."""
+    need = night.get("sleepNeed") or {}
+    start, end = hhmm(need.get("recommendedBedtimeStartMins")), hhmm(need.get("recommendedBedtimeEndMins"))
+    fields = {
+        "sleep_need_minutes": need.get("actual"),
+        "sleep_need_baseline_minutes": need.get("baseline"),
+        "sleep_need_feedback": need.get("feedback"),
+        "recommended_bedtime": f"{start}-{end}" if start and end else None,
+    }
+    return {k: v for k, v in fields.items() if v is not None}
+
+
 @mcp.tool()
 def get_sleep(start_date: str | None = None, end_date: str | None = None) -> dict:
-    """Nightly sleep, one record per date: duration, deep/light/REM/awake minutes, sleep score, sleep heart rate and respiration. Max 31 days."""
+    """Nightly sleep, one record per date: duration, deep/light/REM/awake minutes, sleep score, sleep heart rate, respiration, plus Garmin's sleep need and recommended bedtime. Max 31 days."""
     start, end = parse_range(start_date, end_date)
     nights = call_garmin("get_sleep", lambda: garmin().sleep_range(start, end)) or []
     by_date = {}
     for n in nights:
-        if not n.get("calendarDate"):  # Garmin's placeholder for a night with no sleep recorded
+        if not n.get("calendarDate"):
+            # Garmin's placeholder for a night with no sleep recorded. Its date is
+            # only inside sleepNeed; keep the need so the night isn't blank.
+            day = (n.get("sleepNeed") or {}).get("calendarDate")
+            if day:
+                by_date[day] = {**no_data(day), **_sleep_need(n)}
             continue
         by_date[n["calendarDate"]] = {
             "date": n["calendarDate"],
@@ -352,6 +378,7 @@ def get_sleep(start_date: str | None = None, end_date: str | None = None) -> dic
             "avg_sleep_stress": n.get("avgSleepStress"),
             "score_feedback": n.get("sleepScoreFeedback"),
             "overall_score": ((n.get("sleepScores") or {}).get("overall") or {}).get("value"),
+            **_sleep_need(n),
         }
     return range_result(start, end, fill_days(by_date, start, end))
 
@@ -364,7 +391,7 @@ HRV_NO_BASELINE = (
 
 @mcp.tool()
 def get_hrv(start_date: str | None = None, end_date: str | None = None) -> dict:
-    """Nightly heart-rate variability, one record per date: last-night average and 5-min high, weekly average, baseline, status. Max 31 days."""
+    """Nightly heart-rate variability, one record per date: last-night average and 5-min high, weekly average, baseline, status."""
     start, end = parse_range(start_date, end_date)
     data = call_garmin("get_hrv", lambda: garmin().hrv_range(start, end)) or {}
     by_date = {}
@@ -381,10 +408,11 @@ def get_hrv(start_date: str | None = None, end_date: str | None = None) -> dict:
             "status": s.get("status"),
             "feedback": s.get("feedbackPhrase"),
         }
-        if row["weekly_avg"] is None or row["baseline"] is None:
-            row["baseline_note"] = HRV_NO_BASELINE
         by_date[row["date"]] = row
-    return range_result(start, end, fill_days(by_date, start, end))
+    out = range_result(start, end, fill_days(by_date, start, end))
+    if any(r["weekly_avg"] is None or r["baseline"] is None for r in by_date.values()):
+        out["baseline_note"] = HRV_NO_BASELINE  # once per response, not on every night
+    return out
 
 
 @mcp.tool()
@@ -456,6 +484,18 @@ ACTIVITY_FIELDS = [
     "hrTimeInZone_1", "hrTimeInZone_2", "hrTimeInZone_3", "hrTimeInZone_4", "hrTimeInZone_5",
 ]
 
+# More list fields, shown only by get_activity so list_activities stays compact:
+# running dynamics, power, grade-adjusted pace, fastest splits. Power zone
+# boundaries aren't available from the Personal API, only the seconds.
+ACTIVITY_DETAIL_FIELDS = [
+    "elapsedDuration", "elevationLoss", "maxSpeed", "avgGradeAdjustedSpeed", "maxRunningCadenceInStepsPerMinute",
+    "avgPower", "maxPower", "normPower",
+    "powerTimeInZone_1", "powerTimeInZone_2", "powerTimeInZone_3", "powerTimeInZone_4", "powerTimeInZone_5",
+    "avgGroundContactTime", "avgVerticalOscillation", "avgVerticalRatio", "avgStrideLength",
+    "fastestSplit_1000", "fastestSplit_1609", "fastestSplit_5000",
+    "aerobicTrainingEffectMessage", "anaerobicTrainingEffectMessage", "differenceBodyBattery", "lapCount",
+]
+
 # Detail-endpoint (summaryDTO) name -> list name, for fields both endpoints carry
 # under different names. Used only when the list entry can't be found.
 DETAIL_TO_LIST = {
@@ -466,13 +506,46 @@ DETAIL_TO_LIST = {
     "anaerobicTrainingEffect": "anaerobicTrainingEffect", "trainingEffectLabel": "trainingEffectLabel",
     "activityTrainingLoad": "activityTrainingLoad", "moderateIntensityMinutes": "moderateIntensityMinutes",
     "vigorousIntensityMinutes": "vigorousIntensityMinutes",
+    "elapsedDuration": "elapsedDuration", "elevationLoss": "elevationLoss", "maxSpeed": "maxSpeed",
+    "avgGradeAdjustedSpeed": "avgGradeAdjustedSpeed", "maxRunCadence": "maxRunningCadenceInStepsPerMinute",
+    "averagePower": "avgPower", "maxPower": "maxPower", "normalizedPower": "normPower",
+    "groundContactTime": "avgGroundContactTime", "verticalOscillation": "avgVerticalOscillation",
+    "verticalRatio": "avgVerticalRatio", "strideLength": "avgStrideLength",
+    "differenceBodyBattery": "differenceBodyBattery",
 }
 
-# Only the detail endpoint has these. Mapped to list-style names (avg/max prefix).
-DETAIL_EXTRAS = {
-    "minHR": "minHR", "averagePower": "avgPower", "maxPower": "maxPower",
-    "differenceBodyBattery": "differenceBodyBattery", "averageTemperature": "averageTemperature",
-}
+# Only the detail endpoint has these.
+DETAIL_EXTRAS = {"minHR": "minHR", "averageTemperature": "averageTemperature", "totalWork": "totalWork"}
+
+# Garmin stores post-workout "feel" as 0/25/50/75/100 and RPE as 10x the 1-10 scale.
+WORKOUT_FEEL = {0: "very weak", 25: "weak", 50: "normal", 75: "strong", 100: "very strong"}
+
+# splitSummaries types -> readable names. Run/walk mode produces RWD_* types.
+SPLIT_TYPE_NAMES = {"RWD_RUN": "run", "RWD_WALK": "walk", "RWD_STAND": "stand", "INTERVAL_ACTIVE": "whole_activity"}
+
+
+def _effort(summary: dict) -> dict:
+    """The athlete's own post-workout rating, if they entered one on the watch."""
+    out = {}
+    rpe = summary.get("directWorkoutRpe")
+    if isinstance(rpe, (int, float)):
+        out["perceived_exertion_1_to_10"] = round(rpe / 10, 1)
+    feel = summary.get("directWorkoutFeel")
+    if isinstance(feel, (int, float)):
+        out["feel"] = WORKOUT_FEEL.get(int(feel), feel)
+    return out
+
+
+def _split_summaries(detail: dict) -> list[dict]:
+    """Totals per split type, e.g. all run segments vs all walk segments of a run/walk workout."""
+    out = []
+    for sp in detail.get("splitSummaries") or []:
+        kind = sp.get("splitType")
+        row = {"type": SPLIT_TYPE_NAMES.get(kind, (kind or "").lower()), "segments": sp.get("noOfSplits")}
+        row.update(pick(sp, ["distance", "duration", "movingDuration", "averageSpeed", "averageHR", "maxHR",
+                             "averageRunCadence", "averagePower", "elevationGain", "elevationLoss"]))
+        out.append(row)
+    return out
 
 
 def _activity_summary(a: dict, sets: dict[str, dict]) -> dict:
@@ -510,7 +583,11 @@ def _find_listed(activity_id: int, day: str | None) -> dict | None:
 
 @mcp.tool()
 def get_activity(activity_id: int) -> dict:
-    """Everything list_activities has for one workout (same field names, including HR-zone seconds) plus min HR, power, Body Battery change and temperature. No GPS track."""
+    """Everything list_activities has for one workout (same field names, HR-zone seconds) plus running dynamics, power, fastest splits, your RPE/feel and run/walk split totals. No GPS track.
+
+    split_summaries gives totals per segment type (e.g. all run vs all walk segments),
+    not each individual segment.
+    """
     activity_id = int(activity_id)
     data = call_garmin("get_activity", lambda: garmin().activity(activity_id)) or {}
     if not data:
@@ -521,6 +598,7 @@ def get_activity(activity_id: int) -> dict:
 
     if listed:
         out = _activity_summary(listed, sets)
+        out.update(pick(listed, ACTIVITY_DETAIL_FIELDS))
     else:
         out = {
             "activityId": data.get("activityId"),
@@ -528,13 +606,117 @@ def get_activity(activity_id: int) -> dict:
             "locationName": data.get("locationName"),
             "type": (data.get("activityTypeDTO") or {}).get("typeKey"),
         }
-        out.update({list_key: _tidy(summary[k]) for k, list_key in DETAIL_TO_LIST.items() if summary.get(k) is not None})
         out["hr_zone_set"] = zone_set_for(out["type"], sets)
         out["note"] = "HR-zone seconds unavailable: this activity wasn't found in Garmin's activity list."
+    # Fill anything the list entry lacked from the detail endpoint, under the list's name.
+    for detail_key, list_key in DETAIL_TO_LIST.items():
+        if out.get(list_key) is None and summary.get(detail_key) is not None:
+            out[list_key] = _tidy(summary[detail_key])
     out.update({name: _tidy(summary[k]) for k, name in DETAIL_EXTRAS.items() if summary.get(k) is not None})
+    out.update(_effort(summary))
+    splits = _split_summaries(data)
+    if splits:
+        out["split_summaries"] = splits
     if out.get("hr_zone_set"):
         out["hr_zones"] = sets[out["hr_zone_set"]]["zones"]
     return {k: v for k, v in out.items() if v is not None}
+
+
+@mcp.tool()
+def get_hr_zones() -> dict:
+    """The user's heart-rate zone sets (bpm ranges per zone), one per sport plus DEFAULT.
+
+    Garmin scores an activity's HR-zone seconds against its sport's set (e.g. RUNNING),
+    and every other activity type, walks included, against DEFAULT.
+    """
+    sets = hr_zone_sets()
+    if not sets:
+        raise ToolError("Garmin returned no heart-rate zones.")
+    return {"count": len(sets), "zone_sets": sets}
+
+
+@mcp.tool()
+def get_vo2max(start_date: str | None = None, end_date: str | None = None) -> dict:
+    """VO2 max estimates (ml/kg/min) in the range, one record per update Garmin made (not per day). Default last 90 days, max 366."""
+    start, end = parse_range(start_date, end_date, default_days=90)
+    rows = call_garmin("get_vo2max", lambda: garmin().vo2max_range(start, end)) or []
+    out = []
+    for r in rows:
+        for kind in ("generic", "cycling"):  # "generic" is the running/walking estimate
+            v = r.get(kind) if isinstance(r, dict) else None
+            if v and v.get("calendarDate"):
+                out.append({
+                    "date": v["calendarDate"],
+                    "kind": "running" if kind == "generic" else "cycling",
+                    **pick(v, ["vo2MaxPreciseValue", "vo2MaxValue"]),
+                })
+    out.sort(key=lambda x: (x["date"], x["kind"]))
+    return {"start": start.isoformat(), "end": end.isoformat(), "count": len(out), "estimates": out}
+
+
+@mcp.tool()
+def get_fitness_age(day: str | None = None) -> dict:
+    """Garmin's fitness age vs actual age, the achievable fitness age, and the factors behind it (resting HR, vigorous activity, BMI)."""
+    target = parse_day(day, "day") or today_local()
+    data = call_garmin("get_fitness_age", lambda: garmin().fitness_age(target)) or {}
+    if not data:
+        return no_data(target.isoformat())
+    out = pick(data, ["chronologicalAge", "fitnessAge", "achievableFitnessAge", "previousFitnessAge", "lastUpdated"])
+    components = {}
+    for name, comp in (data.get("components") or {}).items():
+        if isinstance(comp, dict):
+            components[name] = pick(comp, ["value", "targetValue", "improvementValue", "potentialAge",
+                                           "priority", "stale", "lastMeasurementDate"])
+    if components:
+        out["components"] = components
+    return out
+
+
+def _local_hhmm(epoch_ms: int) -> str:
+    return datetime.fromtimestamp(epoch_ms / 1000, USER_TZ).strftime("%H:%M")
+
+
+@mcp.tool()
+def get_daily_heart_rate(day: str | None = None, bucket_minutes: int = 15) -> dict:
+    """All-day heart rate for one date: resting/min/max plus average, min and max bpm per time bucket (default 15 minutes, local time)."""
+    target = parse_day(day, "day") or today_local()
+    bucket_minutes = max(5, min(int(bucket_minutes), 120))
+    data = call_garmin("get_daily_heart_rate", lambda: garmin().daily_heart_rate(target)) or {}
+    out = {"date": target.isoformat(), "bucket_minutes": bucket_minutes}
+    out.update(pick(data, ["restingHeartRate", "minHeartRate", "maxHeartRate", "lastSevenDaysAvgRestingHeartRate"]))
+    # Bucket by minutes after LOCAL midnight, so buckets start at 00:00 your time.
+    buckets: dict[int, list[int]] = {}
+    for pair in data.get("heartRateValues") or []:
+        if len(pair) > 1 and isinstance(pair[0], (int, float)) and isinstance(pair[1], (int, float)):
+            local = datetime.fromtimestamp(pair[0] / 1000, USER_TZ)
+            minute_of_day = local.hour * 60 + local.minute
+            buckets.setdefault(minute_of_day // bucket_minutes * bucket_minutes, []).append(pair[1])
+    out["buckets"] = [
+        {"start": hhmm(m), "avg": round(sum(v) / len(v)), "min": min(v), "max": max(v)}
+        for m, v in sorted(buckets.items())
+    ]
+    if not out["buckets"] and not out.get("restingHeartRate"):
+        return no_data(target.isoformat())
+    return out
+
+
+@mcp.tool()
+def get_spo2(day: str | None = None) -> dict:
+    """Blood-oxygen (Pulse Ox) for one date: average, lowest, latest, sleep average, 7-day average and hourly averages. Empty if Pulse Ox is off on the watch."""
+    target = parse_day(day, "day") or today_local()
+    data = call_garmin("get_spo2", lambda: garmin().spo2(target)) or {}
+    out = {"date": target.isoformat()}
+    out.update(pick(data, ["averageSpO2", "lowestSpO2", "latestSpO2", "avgSleepSpO2", "lastSevenDaysAvgSpO2"]))
+    hourly = [
+        {"hour": _local_hhmm(h[0]), "spo2": h[1]}
+        for h in data.get("spO2HourlyAverages") or []
+        if len(h) > 1 and isinstance(h[0], (int, float)) and isinstance(h[1], (int, float))
+    ]
+    if hourly:
+        out["hourly"] = hourly
+    if len(out) == 1:
+        return {**no_data(target.isoformat()), "hint": "Pulse Ox may be off on the watch, or it hasn't synced."}
+    return out
 
 
 # ---------------------------------------------------------------------------

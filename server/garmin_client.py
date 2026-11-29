@@ -56,6 +56,7 @@ MAX_DAYS_SLEEP = 31
 MAX_DAYS_BODY_BATTERY = 31
 MAX_DAYS_STRESS = 28
 MAX_DAYS_STEPS = 28
+MAX_DAYS_VO2MAX = 366  # verified live: 366 days works, 400 returns HTTP 400
 
 HTTP_TIMEOUT_SECONDS = 30
 
@@ -233,6 +234,22 @@ class GarminClient:
     def hr_zones(self) -> Any:
         """Heart-rate zone sets: one per sport the user configured, plus DEFAULT."""
         return self.get("/biometric-service/heartRateZones/v2")
+
+    def vo2max_range(self, start: date, end: date) -> Any:
+        """VO2 max ("MaxMet") estimates; Garmin records one per update, not one per day."""
+        _check_range(start, end, MAX_DAYS_VO2MAX, "VO2 max")
+        return self.get(f"/metrics-service/metrics/maxmet/daily/{start.isoformat()}/{end.isoformat()}")
+
+    def fitness_age(self, day: date) -> Any:
+        return self.get(f"/fitnessage-service/fitnessage/v2/{day.isoformat()}")
+
+    def daily_heart_rate(self, day: date) -> Any:
+        """All-day heart rate: [epoch_ms, bpm] pairs, about every 2 minutes."""
+        return self.get("/wellness-service/wellness/dailyHeartRate", {"date": day.isoformat()})
+
+    def spo2(self, day: date) -> Any:
+        """Pulse-ox summary and hourly averages for one day (empty if Pulse Ox is off)."""
+        return self.get(f"/wellness-service/wellness/daily/spo2acclimation/{day.isoformat()}")
 
 
 def _jwt_expiry(token: str, fallback_seconds: int) -> float:

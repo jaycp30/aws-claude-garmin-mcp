@@ -74,7 +74,7 @@ def test_hrv_fills_missing_nights_and_explains_null_baseline(fake):
     assert out["days"][0] == {"date": "2026-11-22", "note": "no data"}
     night = out["days"][1]
     assert night["weekly_avg"] is None and night["baseline"] is None  # explicit, not dropped
-    assert "3 weeks" in night["baseline_note"]
+    assert "3 weeks" in out["baseline_note"] and "baseline_note" not in night
 
 
 def test_body_battery_empty_day_is_no_data(fake):

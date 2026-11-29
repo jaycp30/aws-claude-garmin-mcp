@@ -56,6 +56,18 @@ class FakeGarmin:
     def hr_zones(self):
         return self._ret("hr_zones")
 
+    def vo2max_range(self, start, end):
+        return self._ret("vo2max_range", start, end)
+
+    def fitness_age(self, day):
+        return self._ret("fitness_age", day)
+
+    def daily_heart_rate(self, day):
+        return self._ret("daily_heart_rate", day)
+
+    def spo2(self, day):
+        return self._ret("spo2", day)
+
 
 ZONES = [
     {"sport": "DEFAULT", "trainingMethod": "HR_MAX", "maxHeartRateUsed": 190,
