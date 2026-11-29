@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# SAM build output
+.aws-sam/
+
+# Local secrets / env files: never commit
+.env
+.env.*
+*.secret
+
+# macOS
+.DS_Store
