@@ -112,9 +112,8 @@ Dates are `YYYY-MM-DD`. If you leave them out, `get_daily_summary` covers today,
 │   └── run.sh               # Lambda entry point: starts uvicorn for the Web Adapter
 ├── tests/                   # pytest suite, synthetic data only (no real health data)
 ├── requirements-dev.txt     # server requirements + pytest
-├── docs/
-│   └── connector-plan.md    # design decisions, alternatives considered, cost
-└── understanding.md         # learning checklist: the bugs hit and why each design choice
+└── docs/
+    └── connector-plan.md    # design decisions, alternatives considered, cost
 ```
 
 ## Prerequisites

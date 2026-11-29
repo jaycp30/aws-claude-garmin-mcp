@@ -48,3 +48,6 @@ Thumbs.db
 
 # Garmin's own API spec: kept locally for reference, not redistributed
 docs/garmin-personal-api.openapi.json
+
+# Personal learning checklist: the bugs hit and why each design choice (kept local)
+understanding.md
