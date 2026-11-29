@@ -19,8 +19,8 @@ one. That avoids writing a live credential to disk.
 Endpoint reference: docs/garmin-personal-api.openapi.json (Garmin's own spec).
 
 Usage:
-  python3 garmin_client.py smoke [--days N]      quick end-to-end check
-  python3 garmin_client.py get <path> [k=v ...]   call any GET endpoint raw
+  python3 server/garmin_client.py smoke [--days N]      quick end-to-end check
+  python3 server/garmin_client.py get <path> [k=v ...]   call any GET endpoint raw
 
 Config (environment variables, all optional):
   GARMIN_API_KEY           the Personal API key; if unset, read from the Keychain
@@ -35,6 +35,7 @@ import argparse
 import base64
 import json
 import os
+import ssl
 import subprocess
 import sys
 import time
@@ -93,11 +94,33 @@ def read_api_key_from_keychain(service: str = KEYCHAIN_SERVICE) -> str:
     return key
 
 
+def _build_ssl_context() -> ssl.SSLContext:
+    """Default TLS context, plus certifi's CA bundle when the default has none.
+
+    The python.org macOS installer ships Python without a CA bundle, so every
+    HTTPS call fails with CERTIFICATE_VERIFY_FAILED. Adding certifi's roots
+    keeps verification ON (never disable it). On Lambda the system bundle is
+    present and this fallback is a no-op.
+    """
+    ctx = ssl.create_default_context()
+    if ctx.cert_store_stats()["x509_ca"] == 0:
+        try:
+            import certifi  # optional dependency, only needed on bare Pythons
+
+            ctx.load_verify_locations(certifi.where())
+        except ImportError:
+            pass  # fall through: the request will fail loudly with the TLS error
+    return ctx
+
+
+_SSL_CONTEXT = _build_ssl_context()
+
+
 def _request(method: str, url: str, headers: dict[str, str]) -> tuple[int, bytes]:
     """Send one HTTP request and return (status, body). Raises GarminAPIError on 4xx/5xx."""
     req = urllib.request.Request(url, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS, context=_SSL_CONTEXT) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as err:
         body = err.read()[:500].decode("utf-8", errors="replace")
@@ -181,11 +204,29 @@ class GarminClient:
         _check_range(start, end, MAX_DAYS_STRESS, "stress")
         return self.get(f"/usersummary-service/stats/stress/daily/{start.isoformat()}/{end.isoformat()}")
 
-    def activities(self, limit: int = 20, start: int = 0) -> Any:
+    def steps_range(self, start: date, end: date) -> Any:
+        _check_range(start, end, MAX_DAYS_STEPS, "steps")
+        return self.get(f"/usersummary-service/stats/steps/daily/{start.isoformat()}/{end.isoformat()}")
+
+    def activities(
+        self,
+        limit: int = 20,
+        start: int = 0,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> Any:
         return self.get(
             "/activitylist-service/activities/search/activities",
-            {"limit": limit, "start": start},
+            {
+                "limit": limit,
+                "start": start,
+                "startDate": start_date.isoformat() if start_date else None,
+                "endDate": end_date.isoformat() if end_date else None,
+            },
         )
+
+    def activity(self, activity_id: int) -> Any:
+        return self.get(f"/activity-service/activity/{int(activity_id)}")
 
 
 def _jwt_expiry(token: str, fallback_seconds: int) -> float:

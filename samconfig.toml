@@ -1,0 +1,20 @@
+# SAM CLI settings. Region and profile are pinned so nothing falls back to the
+# CLI defaults: this Mac's default region is wrong for this project, and it has
+# many client-account profiles. Use ./deploy.sh, which also checks the account.
+version = 0.1
+
+[default.global.parameters]
+stack_name = "garmin-mcp"
+region = "ap-northeast-1"
+profile = "default"
+
+[default.build.parameters]
+cached = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+# SAM-managed S3 bucket for the deployment package (pennies per month).
+resolve_s3 = true
+# Show the change set and wait for a "y" before changing anything.
+confirm_changeset = true
+fail_on_empty_changeset = false

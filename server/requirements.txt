@@ -1,0 +1,6 @@
+# Pinned so a new SDK release can't change behaviour between deploys.
+# mcp 2.x renamed FastMCP to MCPServer; app.py targets this API.
+mcp==2.3.0
+uvicorn==0.55.0
+# Lambda's minimal image may not ship the IANA time-zone database; zoneinfo falls back to this.
+tzdata

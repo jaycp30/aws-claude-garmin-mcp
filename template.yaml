@@ -1,0 +1,97 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Garmin Connect remote MCP server (personal, read-only). Claude connects from
+  Anthropic's cloud with a bearer secret; the Lambda reads Garmin on demand.
+
+Parameters:
+  UserTimezone:
+    Type: String
+    Default: Asia/Manila
+    Description: IANA time zone used to decide what "today" / "last night" means.
+  GarminApiKeyParam:
+    Type: String
+    Default: /garmin-mcp/garmin-api-key
+    Description: SSM SecureString holding the Garmin Personal API key.
+  BearerSecretParam:
+    Type: String
+    Default: /garmin-mcp/bearer-secret
+    Description: SSM SecureString holding the connector's bearer secret.
+
+Resources:
+  # ---- HTTPS front door -----------------------------------------------------
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      # Throttling caps abuse and cost if the URL leaks. 5 req/s is far above
+      # what one person chatting with Claude ever sends.
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 5
+        ThrottlingBurstLimit: 10
+      AccessLogSettings:
+        DestinationArn: !GetAtt ApiAccessLogGroup.Arn
+        # Deliberately no headers, query strings or bodies: they could hold the
+        # secret or health data.
+        Format: '{"time":"$context.requestTime","method":"$context.httpMethod","path":"$context.path","status":"$context.status","latencyMs":"$context.responseLatency","ip":"$context.identity.sourceIp"}'
+
+  ApiAccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+  # ---- The MCP server -------------------------------------------------------
+  GarminMcpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: server/
+      # run.sh starts uvicorn; the Lambda Web Adapter layer turns each
+      # invocation into an HTTP request to it.
+      Handler: run.sh
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 512
+      # API Gateway HTTP APIs give up at 30s, so stop just before that.
+      Timeout: 29
+      Layers:
+        - !Sub arn:aws:lambda:${AWS::Region}:753240598075:layer:LambdaAdapterLayerArm64:30
+      LoggingConfig:
+        LogGroup: !Ref FunctionLogGroup
+      Environment:
+        Variables:
+          AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
+          AWS_LWA_PORT: "8080"
+          AWS_LWA_READINESS_CHECK_PATH: /health
+          USER_TIMEZONE: !Ref UserTimezone
+          # Parameter NAMES only. The secret values are fetched from SSM at
+          # cold start, so they never appear in the function's configuration.
+          GARMIN_API_KEY_PARAM: !Ref GarminApiKeyParam
+          MCP_BEARER_SECRET_PARAM: !Ref BearerSecretParam
+      Policies:
+        - Statement:
+            - Sid: ReadOnlyTheTwoSecrets
+              Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GarminApiKeyParam}
+                - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${BearerSecretParam}
+      Events:
+        # ANY so the MCP SDK itself answers GET/DELETE with a proper 405,
+        # rather than API Gateway returning a confusing 404.
+        Mcp:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /mcp
+            Method: ANY
+
+  FunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+Outputs:
+  McpUrl:
+    Description: Paste this into claude.ai > Customize > Connectors > Add custom connector.
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/mcp
+  FunctionLogGroupName:
+    Value: !Ref FunctionLogGroup
