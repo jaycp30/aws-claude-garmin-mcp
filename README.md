@@ -78,13 +78,13 @@ Workouts:
 | `get_activity` | Everything in the list entry, plus running dynamics, power, fastest splits, your RPE and feel, and run/walk totals | — |
 | `get_activity_timeseries` | From the workout's FIT file: every run/walk segment, every lap, and HR, cadence, pace, power, distance and altitude over time | 720 rows per call |
 
-Range tools return one record per date, and a day without data says so (`"note": "no data"`), so a missed night is never confused with a missing record. Every activity names the HR zone set its zone seconds were counted against: Garmin uses your sport's zones for that sport (e.g. RUNNING) and DEFAULT for everything else, walks included.
+The daily range tools (sleep, HRV, Body Battery, stress, steps) return one record per date, and a day without data says so (`"note": "no data"`), so a missed night is never confused with a missing record. `get_vo2max` is the exception: Garmin updates VO2 max only every few days, so it returns one record per update. Every activity names the HR zone set its zone seconds were counted against: Garmin uses your sport's zones for that sport (e.g. RUNNING) and DEFAULT for everything else, walks included.
 
 `get_activity_timeseries` downsamples per-second data into buckets (15 s by default). To look closely at one moment, such as heart rate right after each walk-to-run restart, pass `from_second` and `to_second` with `resolution_seconds=1`.
 
 Garmin's Personal API has no Training Status, acute load, Load Focus, recovery time or Training Readiness, so this server can't provide them.
 
-Dates are `YYYY-MM-DD`. If you leave them out, `get_daily_summary` covers today, the range tools cover the last 7 days, and `list_activities` returns the 10 most recent workouts. "Today" is calculated in your time zone (the `UserTimezone` parameter), not in UTC on the server.
+Dates are `YYYY-MM-DD`. If you leave them out, `get_daily_summary` covers today, the daily range tools cover the last 7 days, `get_vo2max` covers the last 90 days, and `list_activities` returns the 10 most recent workouts. "Today" is calculated in your time zone (the `UserTimezone` parameter), not in UTC on the server.
 
 ## Privacy and security choices
 

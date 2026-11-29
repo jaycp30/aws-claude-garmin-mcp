@@ -338,9 +338,11 @@ mcp = MCPServer(
     name="garmin",
     instructions=(
         "Read-only access to the user's own Garmin Connect health and activity data. "
-        "Dates are YYYY-MM-DD in the user's local time zone; omit them for the last 7 days. "
-        "Range tools return one record per date; a day marked 'no data' usually means the "
-        "watch wasn't worn or hasn't synced (get_daily_summary shows the last sync time). "
+        "Dates are YYYY-MM-DD in the user's local time zone. The daily range tools (sleep, "
+        "HRV, Body Battery, stress, steps) default to the last 7 days and return one record "
+        "per date; a day marked 'no data' usually means the watch wasn't worn or hasn't "
+        "synced (get_daily_summary shows the last sync time). get_vo2max is different: it "
+        "defaults to the last 90 days and returns one record per Garmin update, not per day. "
         "Activity HR-zone seconds are counted against the zone set named in hr_zone_set."
     ),
 )
