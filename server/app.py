@@ -753,8 +753,8 @@ def get_activity_timeseries(
     Each series entry is one comma-separated row in series_columns order (t_s = seconds
     since start; segment = run/walk/stand in run/walk workouts; empty = no reading).
     Default 15-second buckets, at most 720 rows. To zoom in (e.g. HR right after each
-    walk-to-run restart), pass from_second/to_second with resolution_seconds=1; only
-    the segments and laps inside that window are returned.
+    walk-to-run restart), pass from_second/to_second with resolution_seconds=1. The
+    window includes both ends; only the segments and laps it touches are returned.
     """
     activity_id = int(activity_id)
     resolution = int(resolution_seconds)
@@ -762,8 +762,9 @@ def get_activity_timeseries(
         raise ToolError("resolution_seconds must be between 1 and 600.")
     if (from_second is not None and from_second < 0) or (to_second is not None and to_second < 0):
         raise ToolError("from_second and to_second must be 0 or more.")
-    if from_second is not None and to_second is not None and from_second >= to_second:
-        raise ToolError("from_second must be less than to_second.")
+    # The window is inclusive at both ends, so from_second == to_second is one second.
+    if from_second is not None and to_second is not None and from_second > to_second:
+        raise ToolError("from_second must not be after to_second.")
     raw = _activity_fit(activity_id)
     started = time.monotonic()
     try:

@@ -166,8 +166,10 @@ def test_tool_caches_download_and_validates(fake, run_zip, monkeypatch):
     assert [c[0] for c in fake.calls].count("activity_fit") == 1  # second call served from cache
     with pytest.raises(ToolError, match="between 1 and 600"):
         app.get_activity_timeseries(42, resolution_seconds=0)
-    with pytest.raises(ToolError, match="less than"):
-        app.get_activity_timeseries(42, from_second=10, to_second=10)
+    one = app.get_activity_timeseries(42, resolution_seconds=1, from_second=10, to_second=10)
+    assert [r.split(",")[0] for r in one["series"]] == ["10"]  # inclusive window: exactly one second
+    with pytest.raises(ToolError, match="not be after"):
+        app.get_activity_timeseries(42, from_second=11, to_second=10)
 
 
 def test_tool_reports_bad_download_and_drops_it_from_cache(fake, monkeypatch):

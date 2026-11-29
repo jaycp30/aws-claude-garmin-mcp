@@ -187,7 +187,10 @@ def _csv(row: list) -> str:
 
 def series(messages: dict[str, list[dict]], t0: int, resolution_s: int,
            from_s: int | None = None, to_s: int | None = None, segs: list[dict] | None = None) -> list[str]:
-    """Per-second records averaged into resolution_s buckets, as CSV strings (see SERIES_COLUMNS)."""
+    """Per-second records averaged into resolution_s buckets, as CSV strings (see SERIES_COLUMNS).
+
+    from_s and to_s are inclusive: [from_s, to_s].
+    """
     buckets: dict[int, list[dict]] = {}
     for rec in messages.get("record_mesgs") or []:
         t = _offset(rec.get("timestamp"), t0)
