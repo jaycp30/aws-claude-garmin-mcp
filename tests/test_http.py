@@ -45,7 +45,7 @@ def server():
 _portal = None
 
 
-def call(method, path="/mcp", headers=None, body=None):
+def call(method, path="/mcp", headers=None, body=None, timeout=10):
     """Run one request through the full ASGI app (no HTTP library needed)."""
     payload = (body or "").encode()
     scope = {
@@ -57,8 +57,18 @@ def call(method, path="/mcp", headers=None, body=None):
     }
     sent = []
 
+    delivered = False
+
     async def receive():
-        return {"type": "http.request", "body": payload, "more_body": False}
+        # First the body; after that, behave like a client that gives up
+        # after `timeout` seconds and disconnects (as Claude does). Without
+        # this, an endless event stream would hang the test run.
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return {"type": "http.request", "body": payload, "more_body": False}
+        await anyio.sleep(timeout)
+        return {"type": "http.disconnect"}
 
     async def send(message):
         sent.append(message)
@@ -136,3 +146,63 @@ def test_budget_fits_inside_lambda_timeout():
     lambda_timeout = int(template.split("Timeout:")[1].split()[0])
     assert app.REQUEST_BUDGET_SECONDS + 3 <= lambda_timeout
     assert garmin_client.HTTP_TIMEOUT_SECONDS < app.REQUEST_BUDGET_SECONDS
+
+
+def test_request_log_shows_shape_but_never_arguments_or_secret(fake, caplog):
+    fake.payloads["sleep_range"] = lambda *_a: []
+    with caplog.at_level("INFO", logger="garmin-mcp"):
+        r = rpc("tools/call", {"name": "get_sleep", "arguments": {"start_date": "2026-11-22", "end_date": "2026-11-23"},
+                               "_meta": {"progressToken": "p1"}})
+    assert r.status_code == 200 and fake.calls  # body still reached the tool after being logged
+    text = caplog.text
+    assert "rpc=request:tools/call(get_sleep) meta=['progressToken']" in text
+    assert "mcp-protocol-version='2025-06-18'" in text
+    assert "mcp response-start status=200" in text
+    assert "finished=True" in text
+    for leaked in ("2026-11-22", SECRET, "p1"):  # argument values, the secret, the token value
+        assert leaked not in text
+
+
+def test_describe_rpc_shapes():
+    assert app._describe_rpc(b'{"jsonrpc":"2.0","method":"notifications/initialized"}') == \
+        "notification:notifications/initialized"
+    assert app._describe_rpc(b'{"jsonrpc":"2.0","id":3,"result":{}}') == "client-response"
+    assert app._describe_rpc(b'[{"jsonrpc":"2.0","id":1,"method":"ping"}]') == "batch request:ping"
+    assert app._describe_rpc(b"not json") == "unparseable bytes=8"
+
+
+# Protocol 2026-07-28, as Claude ("Claude-User") speaks it since late Nov 2026:
+# no initialize; every request carries the version and client info in _meta.
+MODERN = "2026-07-28"
+MODERN_META = {"io.modelcontextprotocol/protocolVersion": MODERN,
+               "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0"},
+               "io.modelcontextprotocol/clientCapabilities": {}}
+
+
+def modern_rpc(method, params=None):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": {**(params or {}), "_meta": MODERN_META}})
+    headers = {**MCP_HEADERS, "MCP-Protocol-Version": MODERN, "Mcp-Method": method,
+               "Authorization": f"Bearer {SECRET}"}
+    if params and "name" in params:
+        headers["Mcp-Name"] = params["name"]  # the 2026 wire repeats the tool name as a header
+    return call("POST", headers=headers, body=body, timeout=3)
+
+
+def test_modern_discover_does_not_offer_change_notifications():
+    caps = modern_rpc("server/discover").json()["result"]["capabilities"]
+    assert not (caps.get("tools") or {}).get("listChanged")  # nothing to subscribe to
+
+
+def test_modern_listen_is_refused_not_streamed():
+    # The production hang: the SDK answered subscriptions/listen with an endless
+    # text/event-stream, which on Lambda runs to the 29 s timeout. Our tools never
+    # change at runtime, so the server must not serve listen at all.
+    r = modern_rpc("subscriptions/listen", {"notifications": {"toolsListChanged": True}})
+    assert r.headers["content-type"].startswith("application/json")
+    assert r.json()["error"]["code"] == -32601  # method not found
+
+
+def test_modern_tools_list_and_call_still_work(fake):
+    assert len(modern_rpc("tools/list").json()["result"]["tools"]) == 14
+    r = modern_rpc("tools/call", {"name": "get_hr_zones", "arguments": {}}).json()
+    assert "result" in r and r["result"]["isError"] is False, r

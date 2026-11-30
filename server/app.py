@@ -126,7 +126,97 @@ class BearerAuth:
 
         # One time budget for every Garmin call this request makes (see garmin_client).
         with request_deadline(REQUEST_BUDGET_SECONDS):
-            await self.app(scope, receive, send)
+            await _logged(self.app, scope, receive, send, headers)
+
+
+# ---------------------------------------------------------------------------
+# Request diagnostics: one line in, one line out, no arguments or bodies
+# ---------------------------------------------------------------------------
+
+# Headers worth seeing when a client misbehaves. None of them can carry the
+# secret (that's `authorization`, deliberately absent) or health data.
+_DIAG_HEADERS = (b"accept", b"content-type", b"mcp-protocol-version", b"user-agent")
+
+
+def _describe_rpc(body: bytes) -> str:
+    """Summarize a JSON-RPC body by shape only: method names, whether ids are
+    present, and the tool name for tools/call. Never arguments or results."""
+    try:
+        msg = json.loads(body)
+    except ValueError:
+        return f"unparseable bytes={len(body)}"
+    msgs = msg if isinstance(msg, list) else [msg]
+    parts = []
+    for m in msgs:
+        if not isinstance(m, dict):
+            parts.append("non-object")
+            continue
+        if "method" in m:
+            kind = "request" if "id" in m else "notification"
+            label = f"{kind}:{m['method']}"
+            params = m.get("params")
+            if m["method"] == "tools/call" and isinstance(params, dict):
+                label += f"({params.get('name')})"
+            if isinstance(params, dict) and isinstance(params.get("_meta"), dict):
+                label += f" meta={sorted(params['_meta'])}"
+        else:
+            # A client answering a server request, e.g. a sampling or elicitation reply.
+            label = "client-response" if ("result" in m or "error" in m) else "unknown"
+        parts.append(label)
+    return ("batch " if isinstance(msg, list) else "") + ",".join(parts)
+
+
+async def _logged(app_: Any, scope: dict, receive: Any, send: Any, headers: dict) -> None:
+    """Run one MCP request, logging what it was and how the response went.
+
+    The body is read up front (MCP requests are small JSON) so its method can
+    be logged BEFORE the app runs: a request that hangs until Lambda kills it
+    never reaches the closing line, so the opening line is the evidence. The
+    buffered messages are then replayed to the app unchanged, and any later
+    receive() (e.g. waiting for a disconnect) goes to the real channel.
+    """
+    started = time.monotonic()
+    buffered = []
+    body = b""
+    while True:
+        message = await receive()
+        buffered.append(message)
+        if message["type"] != "http.request":
+            break
+        body += message.get("body", b"")
+        if not message.get("more_body", False):
+            break
+
+    hdrs = " ".join(f"{h.decode()}={headers[h].decode(errors='replace')!r}" for h in _DIAG_HEADERS if h in headers)
+    flags = [name for name in (b"mcp-session-id", b"last-event-id") if name in headers]
+    log.info("mcp request rpc=%s %s%s", _describe_rpc(body), hdrs,
+             "".join(f" has-{f.decode()}" for f in flags))
+
+    async def replay() -> dict:
+        return buffered.pop(0) if buffered else await receive()
+
+    status, ctype, chunks, size, finished = None, None, 0, 0, False
+
+    async def watch(message: dict) -> None:
+        nonlocal status, ctype, chunks, size, finished
+        if message["type"] == "http.response.start":
+            status = message["status"]
+            ctype = dict(message.get("headers") or []).get(b"content-type", b"").decode()
+            # Logged as it happens: if the body then never finishes, this line
+            # shows the response had already started (and as what).
+            log.info("mcp response-start status=%s content-type=%s after=%.2fs",
+                     status, ctype, time.monotonic() - started)
+        elif message["type"] == "http.response.body":
+            chunks += 1
+            size += len(message.get("body", b""))
+            finished = not message.get("more_body", False)
+        await send(message)
+
+    try:
+        await app_(scope, replay, watch)
+    finally:
+        log.info("mcp done status=%s content-type=%s chunks=%d bytes=%d finished=%s duration=%.2fs",
+                 status, ctype, chunks, size, finished, time.monotonic() - started)
 
 
 async def _send_json(send: Any, status: int, body: dict, extra: list | None = None) -> None:
@@ -345,6 +435,14 @@ mcp = MCPServer(
         "defaults to the last 90 days and returns one record per Garmin update, not per day. "
         "Activity HR-zone seconds are counted against the zone set named in hr_zone_set."
     ),
+    # Don't serve `subscriptions/listen` (MCP 2026-07-28). It is a long-lived
+    # event stream for "tool list changed" style notices; on Lambda it never
+    # ends, so it ran to the 29 s timeout on every Claude conversation (seen in
+    # production 2026-11-29/30; the 2026 cousin of the GET stream refused in
+    # BearerAuth). Our tools are fixed in code, so there is nothing to notify.
+    # With this off, server/discover stops advertising listChanged/subscribe and
+    # a listen request gets an immediate "method not found".
+    subscriptions=False,
 )
 
 
