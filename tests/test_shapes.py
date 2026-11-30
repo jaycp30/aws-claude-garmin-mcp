@@ -97,7 +97,20 @@ def test_body_battery_empty_day_is_no_data(fake):
     ]
     out = app.get_body_battery("2026-11-22", "2026-11-23")
     assert out["days"][0]["note"] == "no data"
-    assert out["days"][1] == {"date": "2026-11-23", "charged": 30, "drained": 40, "lowest": 20, "highest": 50, "latest": 35}
+    assert out["days"][1] == {"date": "2026-11-23", "charged": 30, "drained": 40, "lowest": 20, "highest": 50}
+
+
+def test_body_battery_has_no_latest_and_points_to_daily_summary(fake):
+    # Real case, 2026-11-30: today's array ended at a 100 peak during sleep, while
+    # the true current level (daily summary) was 91. The array's last point is not
+    # "latest", so the tool must not offer one, and must say where the real one is.
+    fake.payloads["body_battery_range"] = [
+        {"date": "2026-11-30", "charged": 47, "drained": 9,
+         "bodyBatteryValuesArray": [[1, 53], [2, 65], [3, 91], [4, 100]]},
+    ]
+    day = app.get_body_battery("2026-11-30", "2026-11-30")["days"][0]
+    assert "latest" not in day and (day["lowest"], day["highest"]) == (53, 100)
+    assert "get_daily_summary" in app.get_body_battery.__doc__
 
 
 def test_stress_hides_garmin_sentinels(fake):

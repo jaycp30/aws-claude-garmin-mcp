@@ -558,11 +558,15 @@ def get_hrv(start_date: str | None = None, end_date: str | None = None) -> dict:
 
 @mcp.tool()
 def get_body_battery(start_date: str | None = None, end_date: str | None = None) -> dict:
-    """Daily Body Battery, one record per date: charged, drained, lowest, highest and latest value. Max 31 days."""
+    """Daily Body Battery, one record per date: charged, drained, lowest and highest value. Max 31 days. For the current Body Battery level, use get_daily_summary (bodyBatteryMostRecentValue)."""
     start, end = parse_range(start_date, end_date)
     days = call_garmin("get_body_battery", lambda: garmin().body_battery_range(start, end)) or []
     by_date = {}
     for d in days:
+        # Garmin's values array is sparse (a few points per day), and for the
+        # current day it can stop before the newest reading. Its min and max
+        # match Garmin's own lowest/highest, but its last point is not the
+        # current level, so no "latest" here; get_daily_summary has the real one.
         values = [v[1] for v in d.get("bodyBatteryValuesArray") or [] if len(v) > 1 and v[1] is not None]
         row = {
             "date": d.get("date"),
@@ -570,7 +574,6 @@ def get_body_battery(start_date: str | None = None, end_date: str | None = None)
             "drained": d.get("drained"),
             "lowest": min(values) if values else None,
             "highest": max(values) if values else None,
-            "latest": values[-1] if values else None,
         }
         if row["date"] and has_values(row):
             by_date[row["date"]] = row

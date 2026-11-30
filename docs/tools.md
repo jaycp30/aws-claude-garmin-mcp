@@ -43,7 +43,7 @@ Sent once, at `initialize`:
 | [`get_daily_summary`](#get_daily_summary) | Steps, calories, resting heart rate, stress, Body Battery, intensity minutes and last watch sync for one day (default today). |
 | [`get_sleep`](#get_sleep) | Nightly sleep, one record per date: duration, deep/light/REM/awake minutes, sleep score, sleep heart rate, respiration, plus Garmin's sleep need and recommended bedtime. Max 31 days. |
 | [`get_hrv`](#get_hrv) | Nightly heart-rate variability, one record per date: last-night average and 5-min high, weekly average, baseline, status. Max 366 days. |
-| [`get_body_battery`](#get_body_battery) | Daily Body Battery, one record per date: charged, drained, lowest, highest and latest value. Max 31 days. |
+| [`get_body_battery`](#get_body_battery) | Daily Body Battery, one record per date: charged, drained, lowest and highest value. Max 31 days. For the current Body Battery level, use get_daily_summary (bodyBatteryMostRecentValue). |
 | [`get_stress`](#get_stress) | Daily stress, one record per date: overall level and minutes at rest / low / medium / high stress. Max 28 days. |
 | [`get_steps`](#get_steps) | Daily steps, one record per date: total steps, distance (meters) and step goal. Max 28 days. |
 | [`list_activities`](#list_activities) | Recent workouts (newest first): type, distance (m), duration (s), heart rate, training effect and seconds per HR zone. |
@@ -86,7 +86,7 @@ Nightly heart-rate variability, one record per date: last-night average and 5-mi
 
 ## get_body_battery
 
-Daily Body Battery, one record per date: charged, drained, lowest, highest and latest value. Max 31 days.
+Daily Body Battery, one record per date: charged, drained, lowest and highest value. Max 31 days. For the current Body Battery level, use get_daily_summary (bodyBatteryMostRecentValue).
 
 | Parameter | Type | Default | Required |
 |---|---|---|---|
