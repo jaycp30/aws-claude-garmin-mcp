@@ -54,3 +54,8 @@ understanding.md
 
 # Local working notes from code reviews (findings are fixed in the commit history)
 review-findings.md
+
+# Markdown stays local (working notes, plans), except the public docs below
+*.md
+!README.md
+!docs/tools.md

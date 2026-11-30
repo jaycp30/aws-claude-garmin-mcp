@@ -82,8 +82,7 @@ Two terms you'll meet in the code:
 ├── scripts/
 │   └── gen_tools_doc.py     # regenerates docs/tools.md from the server's own tool list
 └── docs/
-    ├── tools.md             # every tool's name, description and parameters, as Claude sees them
-    └── connector-plan.md    # design decisions, alternatives considered, cost
+    └── tools.md             # every tool's name, description and parameters, as Claude sees them
 ```
 
 ## Tools
