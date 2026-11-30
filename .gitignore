@@ -51,3 +51,6 @@ docs/garmin-personal-api.openapi.json
 
 # Personal learning checklist: the bugs hit and why each design choice (kept local)
 understanding.md
+
+# Local working notes from code reviews (findings are fixed in the commit history)
+review-findings.md
