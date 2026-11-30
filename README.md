@@ -8,6 +8,8 @@ A small remote [MCP](https://modelcontextprotocol.io) server on AWS Lambda that 
 
 It uses Garmin's Personal API: one person, their own data, and a key they create themselves. You don't need a Garmin business partnership or app approval.
 
+**Contents:** [How it works](#how-it-works) · [Repository structure](#repository-structure) · [Tools](#tools) · [Privacy and security](#privacy-and-security-choices) · [Setup](#setup) · [Local development](#local-development) · [Troubleshooting](#troubleshooting) · [Cost](#cost)
+
 ## How it works
 
 ```mermaid
@@ -47,7 +49,46 @@ flowchart TB
 4. Bearer auth rejects anything without the shared secret. Only `POST` carries MCP messages; other methods get `405`, as the MCP spec requires of a server that doesn't stream.
 5. `garmin_client.py` swaps your Garmin API key for a 24-hour access token. The token is cached while the Lambda stays warm. The client then calls Garmin's data endpoints.
 
+### The Lambda Web Adapter, in plain English
+
+Lambda doesn't speak HTTP. It hands your code a JSON "event" that describes the request and expects JSON back. Web servers, including the one the MCP SDK builds, expect ordinary HTTP on a network port. The [Lambda Web Adapter](https://github.com/awslabs/aws-lambda-web-adapter) is a small translator from AWS Labs that runs next to your code inside the Lambda, a bit like a tiny reverse proxy living in the function:
+
+- When the function starts, it launches the web server (`run.sh` starts uvicorn on port 8080) and waits until `/health` answers.
+- For each request, it turns Lambda's event back into a normal HTTP request to `localhost:8080`, then turns the reply into the response Lambda expects.
+
+That's why this server is plain Python web code that runs the same on a laptop, in a container or on Lambda, with no Lambda-specific handler.
+
+Two terms you'll meet in the code:
+
+- **ASGI** is the standard contract between Python web servers and Python web apps: an app is an `async` function that receives the request and sends back a response. The MCP SDK produces an ASGI app, and the bearer-auth middleware in `server/app.py` is itself a small ASGI app wrapped around it.
+- **uvicorn** is the web server that speaks ASGI. It listens on the port, parses HTTP, and calls the app for each request. The Lambda Web Adapter talks to uvicorn; uvicorn talks to the app.
+
+## Repository structure
+
+```text
+.
+├── README.md
+├── template.yaml            # SAM: HTTP API, Lambda, log groups, least-privilege IAM
+├── samconfig.toml           # pinned stack name, region and profile
+├── deploy.sh                # account guard + SSM check, then sam validate/build/deploy
+├── server/
+│   ├── app.py               # MCP server: bearer auth, 405 for non-POST, the 14 tools
+│   ├── garmin_client.py     # Garmin Personal API client, also a CLI (smoke / get)
+│   ├── fit_timeseries.py    # FIT file -> run/walk segments, laps, GPS-free time series
+│   ├── requirements.txt     # mcp, uvicorn, tzdata, garmin-fit-sdk (pinned)
+│   └── run.sh               # Lambda entry point: starts uvicorn for the Web Adapter
+├── tests/                   # pytest suite, synthetic data only (no real health data)
+├── requirements-dev.txt     # server requirements + pytest
+├── scripts/
+│   └── gen_tools_doc.py     # regenerates docs/tools.md from the server's own tool list
+└── docs/
+    ├── tools.md             # every tool's name, description and parameters, as Claude sees them
+    └── connector-plan.md    # design decisions, alternatives considered, cost
+```
+
 ## Tools
+
+These summaries are for people. [docs/tools.md](docs/tools.md) has the full descriptions and parameters exactly as Claude reads them, plus how `tools/list` and `tools/call` work.
 
 Daily health:
 
@@ -94,27 +135,7 @@ Dates are `YYYY-MM-DD`. If you leave them out, `get_daily_summary` covers today,
 - No secrets in code or in the Lambda environment. The Lambda holds only the *names* of two SSM SecureStrings, and its IAM role can read only those two parameters.
 - The secret check is constant-time (`hmac.compare_digest`), so response timing doesn't leak the secret.
 - Throttling at 5 requests/s (burst 10) limits cost and abuse if the URL ever leaks.
-- Logs record only the tool name and duration, with no health values or headers.
-
-## Repository structure
-
-```text
-.
-├── README.md
-├── template.yaml            # SAM: HTTP API, Lambda, log groups, least-privilege IAM
-├── samconfig.toml           # pinned stack name, region and profile
-├── deploy.sh                # account guard + SSM check, then sam validate/build/deploy
-├── server/
-│   ├── app.py               # MCP server: bearer auth, 405 for non-POST, the 14 tools
-│   ├── garmin_client.py     # Garmin Personal API client, also a CLI (smoke / get)
-│   ├── fit_timeseries.py    # FIT file -> run/walk segments, laps, GPS-free time series
-│   ├── requirements.txt     # mcp, uvicorn, tzdata, garmin-fit-sdk (pinned)
-│   └── run.sh               # Lambda entry point: starts uvicorn for the Web Adapter
-├── tests/                   # pytest suite, synthetic data only (no real health data)
-├── requirements-dev.txt     # server requirements + pytest
-└── docs/
-    └── connector-plan.md    # design decisions, alternatives considered, cost
-```
+- Logs record only the tool name, duration and Garmin's HTTP status: no URLs, health values or headers.
 
 ## Prerequisites
 
