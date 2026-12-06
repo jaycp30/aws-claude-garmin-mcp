@@ -147,7 +147,7 @@ Dates are `YYYY-MM-DD`. If you leave them out, `get_daily_summary` covers today,
 
 The commands use `us-east-1`. To use another region, replace it in every command and pass it to `deploy.sh`.
 
-Before choosing a region, check that Garmin accepts token requests from it. In December 2026 Garmin started answering `500` to requests from AWS Tokyo (`ap-northeast-1`), while `us-east-1` worked. Run this in [AWS CloudShell](https://console.aws.amazon.com/cloudshell/) in your chosen region, after step 1; it prints only the HTTP status, `200` or `500`:
+Before choosing a region, check that Garmin accepts token requests from it. In December 2026 Garmin started answering `500` to requests from AWS Tokyo (`ap-northeast-1`), while `us-east-1` worked (see [Known issues](#known-issues)). Run this in [AWS CloudShell](https://console.aws.amazon.com/cloudshell/) in your chosen region, after step 1; it prints only the HTTP status, `200` or `500`:
 
 ```bash
 KEY=$(aws ssm get-parameter --region us-east-1 --name /garmin-mcp/garmin-api-key --with-decryption --query Parameter.Value --output text)
@@ -277,10 +277,14 @@ pip install -r requirements-dev.txt && python -m pytest tests
 | Symptom | Likely cause |
 |---|---|
 | Claude says "Couldn't reach …" and the connector shows "Sign-in required" | The key is wrong: a `Bearer ` prefix pasted into the key field, a stray space or newline, or the wrong secret. Look for `401`s in the API access log. |
-| Every tool fails with "Garmin request failed", and the function log shows `garmin_error=http status=500 path=/personalapitoken-service/…` with an empty `detail` | Garmin is refusing token requests from your AWS region's addresses. Check with the CloudShell command under [Setup](#setup), then deploy to a region that returns `200`. |
+| Every tool fails with "Garmin request failed", and the function log shows `garmin_error=http status=500 path=/personalapitoken-service/…` with an empty `detail` | Garmin is refusing token requests from your AWS region's addresses. Check with the CloudShell command under [Setup](#setup), then deploy to a region that returns `200`. Details in [#19](https://github.com/jaycp30/aws-claude-garmin-mcp/issues/19). |
 | `CERTIFICATE_VERIFY_FAILED` running the client locally | The python.org build of Python has no CA bundle. Use Homebrew Python, or run its `Install Certificates.command`. |
 | Garmin token call returns `401` with a key that shows as Active | The key was truncated when you stored it. Garmin keys are longer than 128 characters. Paste with `"$(pbpaste)"`. |
 | First deploy rolls back on the access-log format | API Gateway requires `$context.requestId` in a custom access-log format. It's already in the template. |
+
+## Known issues
+
+- **Garmin refuses AWS Tokyo (`ap-northeast-1`).** Since early December 2026, Garmin's token exchange answers `500` with an empty body to requests from AWS Tokyo, so every tool fails there. The same key works from `us-east-1`. The cause is unconfirmed, and it isn't known whether other regions are affected. Deploy to a region that passes the CloudShell check under [Setup](#setup). Evidence, timeline and status: [#19](https://github.com/jaycp30/aws-claude-garmin-mcp/issues/19).
 
 ## Cost
 
