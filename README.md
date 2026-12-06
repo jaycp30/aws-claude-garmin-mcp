@@ -163,6 +163,26 @@ Copy your Garmin Personal API key to the clipboard, then run:
 aws ssm put-parameter --name /garmin-mcp/garmin-api-key --type SecureString --value "$(pbpaste)" --region us-east-1
 ```
 
+`$(pbpaste)` keeps the key off the screen and out of your shell history: the history stores the literal text `$(pbpaste)`, not the key. Avoid prompts that cap input length. Garmin keys are longer than 128 characters, and some prompts (such as the macOS Keychain's) cut them off silently.
+
+`pbpaste` is macOS-only. On other systems, use one of these instead:
+
+- **Linux:** replace `"$(pbpaste)"` with `"$(xclip -selection clipboard -o)"`.
+- **Windows PowerShell:** replace `"$(pbpaste)"` with `(Get-Clipboard)`.
+- **Any bash or zsh shell, no clipboard tool:** type or paste the key at a hidden prompt (no length limit), store it, then clear it:
+
+```bash
+printf 'Garmin API key: '; read -rs GARMIN_KEY; echo
+```
+
+```bash
+aws ssm put-parameter --name /garmin-mcp/garmin-api-key --type SecureString --value "$GARMIN_KEY" --region us-east-1
+```
+
+```bash
+unset GARMIN_KEY
+```
+
 Generate the connector's bearer secret straight into SSM, so it never appears on screen:
 
 ```bash
@@ -184,6 +204,26 @@ export EXPECTED_ACCOUNT_ID=123456789012
 Without a region argument, `deploy.sh` asks for one. It never falls back to the AWS CLI's default region. SAM shows the change set and waits for `y`. The stack output `McpUrl` is your connector URL.
 
 To change the time zone, add `parameter_overrides = "UserTimezone=Europe/London"` under `[default.deploy.parameters]` in `samconfig.toml`.
+
+**Running it again.** The stack name comes from `samconfig.toml` (`garmin-mcp`), so `./deploy.sh` with the same region updates that stack in place and keeps its URL. A different region creates a separate stack there. To run a second copy in the same region, for example to get a new URL, deploy it under another stack name with `--stack-name`.
+
+**Deploying without the prompt** (CI, scripts, AI agents): create the change set, review it, then execute it. This path skips `deploy.sh`'s account and SSM checks, so confirm the account first:
+
+```bash
+aws sts get-caller-identity --region us-east-1 --query Account --output text
+```
+
+```bash
+sam build && sam deploy --region us-east-1 --no-execute-changeset --no-confirm-changeset
+```
+
+```bash
+aws cloudformation describe-change-set --region us-east-1 --change-set-name <arn-from-the-output>
+```
+
+```bash
+aws cloudformation execute-change-set --region us-east-1 --change-set-name <arn-from-the-output>
+```
 
 ### 3. Add the connector in Claude
 
