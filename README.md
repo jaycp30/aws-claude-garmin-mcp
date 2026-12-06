@@ -69,8 +69,8 @@ Two terms you'll meet in the code:
 .
 ├── README.md
 ├── template.yaml            # SAM: HTTP API, Lambda, log groups, least-privilege IAM
-├── samconfig.toml           # pinned stack name, region and profile
-├── deploy.sh                # account guard + SSM check, then sam validate/build/deploy
+├── samconfig.toml           # pinned stack name and profile (deploy.sh supplies the region)
+├── deploy.sh                # asks for the region, account guard + SSM check, then sam validate/build/deploy
 ├── server/
 │   ├── app.py               # MCP server: bearer auth, 405 for non-POST, the 14 tools
 │   ├── garmin_client.py     # Garmin Personal API client, also a CLI (smoke / get)
@@ -141,24 +141,32 @@ Dates are `YYYY-MM-DD`. If you leave them out, `get_daily_summary` covers today,
 - A Garmin watch that syncs to Garmin Connect.
 - A Garmin Personal API key. See [Garmin Connect Developer Program overview](https://developer.garmin.com/gc-developer-program/overview/) and the [Personal API](https://developer.garmin.com/gc-developer-program/personal/) page. You create the key yourself in [Garmin Connect](https://connect.garmin.com/). It lasts up to a year.
 - An AWS account, the [AWS CLI](https://docs.aws.amazon.com/cli/) and the [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html).
-- A Claude plan that supports [custom connectors](https://claude.com/docs/connectors/custom/add-unlisted), with the **Request headers** section in the Add custom connector dialog. Request-header auth is a limited beta. If your dialog offers sign-in (OAuth) only, this server won't work as is.
+- A Claude plan that supports [custom connectors](https://claude.com/docs/connectors/custom/add-unlisted), with the **API key** sign-in method in the Add custom connector dialog. If your dialog offers sign-in (OAuth) only, this server won't work as is.
 
 ## Setup
 
-The commands use `ap-northeast-1`. To use another region, change `region` in `samconfig.toml` and in the commands.
+The commands use `us-east-1`. To use another region, replace it in every command and pass it to `deploy.sh`.
+
+Before choosing a region, check that Garmin accepts token requests from it. In December 2026 Garmin started answering `500` to requests from AWS Tokyo (`ap-northeast-1`), while `us-east-1` worked. Run this in [AWS CloudShell](https://console.aws.amazon.com/cloudshell/) in your chosen region, after step 1; it prints only the HTTP status, `200` or `500`:
+
+```bash
+KEY=$(aws ssm get-parameter --region us-east-1 --name /garmin-mcp/garmin-api-key --with-decryption --query Parameter.Value --output text)
+curl -s -o /dev/null -w "%{http_code}\n" -X POST -H "Authorization: ApiKey $KEY" -H "Accept: text/plain" https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token
+unset KEY
+```
 
 ### 1. Store the two secrets in SSM
 
 Copy your Garmin Personal API key to the clipboard, then run:
 
 ```bash
-aws ssm put-parameter --name /garmin-mcp/garmin-api-key --type SecureString --value "$(pbpaste)" --region ap-northeast-1
+aws ssm put-parameter --name /garmin-mcp/garmin-api-key --type SecureString --value "$(pbpaste)" --region us-east-1
 ```
 
 Generate the connector's bearer secret straight into SSM, so it never appears on screen:
 
 ```bash
-aws ssm put-parameter --name /garmin-mcp/bearer-secret --type SecureString --value "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" --region ap-northeast-1
+aws ssm put-parameter --name /garmin-mcp/bearer-secret --type SecureString --value "$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" --region us-east-1
 ```
 
 ### 2. Deploy
@@ -170,10 +178,10 @@ export EXPECTED_ACCOUNT_ID=123456789012
 ```
 
 ```bash
-./deploy.sh
+./deploy.sh us-east-1
 ```
 
-SAM shows the change set and waits for `y`. The stack output `McpUrl` is your connector URL.
+Without a region argument, `deploy.sh` asks for one. It never falls back to the AWS CLI's default region. SAM shows the change set and waits for `y`. The stack output `McpUrl` is your connector URL.
 
 To change the time zone, add `parameter_overrides = "UserTimezone=Europe/London"` under `[default.deploy.parameters]` in `samconfig.toml`.
 
@@ -182,7 +190,7 @@ To change the time zone, add `parameter_overrides = "UserTimezone=Europe/London"
 You'll need the secret to paste into the dialog. This command copies it to your clipboard:
 
 ```bash
-aws ssm get-parameter --name /garmin-mcp/bearer-secret --with-decryption --query Parameter.Value --output text --region ap-northeast-1 | pbcopy
+aws ssm get-parameter --name /garmin-mcp/bearer-secret --with-decryption --query Parameter.Value --output text --region us-east-1 | tr -d '\n' | pbcopy
 ```
 
 In Claude, go to **Customize → Connectors → Add → Add custom connector**:
@@ -191,10 +199,8 @@ In Claude, go to **Customize → Connectors → Add → Add custom connector**:
 |---|---|
 | Name | anything, e.g. `garmin` |
 | URL | the `McpUrl` stack output |
-| Authentication | **No sign-in**, overriding the pre-selected "Sign in now (Detected)" |
-| Request headers → name | **`authorization`**, chosen from the list, *not* "Custom header…" |
-| Request headers → value | `Bearer ` (with the space), then the secret |
-| Required | ticked |
+| Sign-in method | **API key** (the dialog marks it "Detected") |
+| Key | the secret on its own, *without* `Bearer `. Claude sends it as `Authorization: Bearer <secret>`. |
 
 You can't edit auth settings after saving. To change them, remove the connector and add it again.
 
@@ -230,8 +236,8 @@ pip install -r requirements-dev.txt && python -m pytest tests
 
 | Symptom | Likely cause |
 |---|---|
-| Claude says "Couldn't reach …" and the connector shows "Sign-in required" | The header value is wrong: a missing `Bearer ` prefix, a stray space, or the wrong secret pasted. Look for `401`s in the API access log. |
-| "The header name … isn't approved" | You chose **Custom header…** instead of `authorization` from the list. |
+| Claude says "Couldn't reach …" and the connector shows "Sign-in required" | The key is wrong: a `Bearer ` prefix pasted into the key field, a stray space or newline, or the wrong secret. Look for `401`s in the API access log. |
+| Every tool fails with "Garmin request failed", and the function log shows `garmin_error=http status=500 path=/personalapitoken-service/…` with an empty `detail` | Garmin is refusing token requests from your AWS region's addresses. Check with the CloudShell command under [Setup](#setup), then deploy to a region that returns `200`. |
 | `CERTIFICATE_VERIFY_FAILED` running the client locally | The python.org build of Python has no CA bundle. Use Homebrew Python, or run its `Install Certificates.command`. |
 | Garmin token call returns `401` with a key that shows as Active | The key was truncated when you stored it. Garmin keys are longer than 128 characters. Paste with `"$(pbpaste)"`. |
 | First deploy rolls back on the access-log format | API Gateway requires `$context.requestId` in a custom access-log format. It's already in the template. |

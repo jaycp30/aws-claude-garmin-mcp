@@ -39,6 +39,7 @@ import contextlib
 import contextvars
 import json
 import os
+import re
 import ssl
 import subprocess
 import sys
@@ -96,9 +97,32 @@ def _call_timeout() -> float:
 class GarminAPIError(RuntimeError):
     """Raised for any non-success response, with the status and a short body excerpt."""
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, path: str | None = None,
+                 detail: str | None = None) -> None:
         super().__init__(message)
         self.status = status  # HTTP status, or None for network errors
+        self.path = path      # endpoint path with digits masked (safe to log), see log_path()
+        self.detail = detail  # short, redacted excerpt of Garmin's error body, see log_detail()
+
+
+def log_path(url: str) -> str:
+    """The URL's path only, with every digit run masked: no query string, dates or activity ids.
+
+    "/hrv-service/hrv/daily/2026-12-01/2026-12-06?x=1" -> "/hrv-service/hrv/daily/#-#-#/#-#-#"
+    """
+    return re.sub(r"\d+", "#", urllib.parse.urlsplit(url).path)
+
+
+def log_detail(body: str, limit: int = 200) -> str:
+    """A loggable excerpt of an error body: whitespace collapsed, anything token-like masked, cut to `limit`.
+
+    Garmin's 5xx bodies are generic error text, but this still runs before logging
+    so a token echoed back in an error can never reach CloudWatch.
+    """
+    text = " ".join(body.split())
+    text = re.sub(r"eyJ[\w-]+\.[\w-]+\.[\w-]*", "<jwt>", text)  # JWT access tokens
+    text = re.sub(r"[A-Za-z0-9+/_=-]{40,}", "<long-token>", text)  # API keys and other long secrets
+    return text[:limit]
 
 
 class GarminDeadlineError(GarminAPIError):
@@ -168,7 +192,8 @@ def _request(method: str, url: str, headers: dict[str, str]) -> tuple[int, bytes
             return resp.status, resp.read()
     except urllib.error.HTTPError as err:
         body = err.read()[:500].decode("utf-8", errors="replace")
-        raise GarminAPIError(f"{method} {url} -> HTTP {err.code}: {body}", status=err.code) from None
+        raise GarminAPIError(f"{method} {url} -> HTTP {err.code}: {body}", status=err.code,
+                             path=log_path(url), detail=log_detail(body)) from None
     except TimeoutError:
         raise GarminDeadlineError(f"{method} {url} -> timed out after {timeout:.1f}s") from None
     except urllib.error.URLError as err:
@@ -184,7 +209,7 @@ class GarminClient:
         self._token: str | None = None
         self._token_expires_at = 0.0  # epoch seconds
 
-    # ---------- auth ----------
+    # Auth.
 
     def _fetch_token(self) -> None:
         """Exchange the API key for a 24h access token.
@@ -210,7 +235,7 @@ class GarminClient:
             self._fetch_token()
         return {"Authorization": f"Bearer {self._token}", "Accept": "application/json"}
 
-    # ---------- generic GET ----------
+    # Generic GET.
 
     def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         """GET a JSON endpoint. Returns None when Garmin answers 204 (no data)."""
@@ -223,7 +248,7 @@ class GarminClient:
             return None
         return json.loads(body)
 
-    # ---------- convenience wrappers (dates are datetime.date) ----------
+    # Convenience wrappers (dates are datetime.date).
 
     def profile_settings(self) -> Any:
         return self.get("/userprofile-service/userprofile/settings")
@@ -330,7 +355,7 @@ def _check_range(start: date, end: date, max_days: int, label: str) -> None:
         raise ValueError(f"{label}: {days} days requested, Garmin allows at most {max_days} per call")
 
 
-# ---------- CLI ----------
+# CLI.
 
 def _describe(label: str, data: Any) -> None:
     """Print a short, readable view of a response: shape, keys, first record."""

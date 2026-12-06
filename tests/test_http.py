@@ -206,3 +206,55 @@ def test_modern_tools_list_and_call_still_work(fake):
     assert len(modern_rpc("tools/list").json()["result"]["tools"]) == 14
     r = modern_rpc("tools/call", {"name": "get_hr_zones", "arguments": {}}).json()
     assert "result" in r and r["result"]["isError"] is False, r
+
+
+def test_log_path_and_detail_mask_dates_ids_and_tokens():
+    assert garmin_client.log_path("https://g.example/hrv-service/hrv/daily/2026-12-01/2026-12-06?x=1") == \
+        "/hrv-service/hrv/daily/#-#-#/#-#-#"
+    assert garmin_client.log_path("https://g.example/activity-service/activity/21234567890/details") == \
+        "/activity-service/activity/#/details"
+    detail = garmin_client.log_detail('{"error": "boom",\n "token": "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl", '
+                                      '"key": "' + "k" * 60 + '"}' + " pad" * 100)
+    assert "eyJ" not in detail and "k" * 40 not in detail
+    assert detail.startswith('{"error": "boom", "token": "<jwt>", "key": "<long-token>"}')
+    assert len(detail) == 200
+
+
+def _garmin_failure(status, body):
+    url = "https://g.example/usersummary-service/usersummary/daily?calendarDate=2026-12-06"
+    def fail(*_a):
+        raise garmin_client.GarminAPIError(f"GET {url} -> HTTP {status}: {body}", status=status,
+                                           path=garmin_client.log_path(url),
+                                           detail=garmin_client.log_detail(body))
+    return fail
+
+
+def test_garmin_5xx_logs_path_and_detail_and_flags_tool_error(fake, caplog):
+    # The 2026-12-06 outage: every Garmin call answered 500, every MCP response
+    # was HTTP 200 with isError inside, and the logs showed only "status=500".
+    jwt = "eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl"
+    fake.payloads["daily_summary"] = _garmin_failure(500, f'{{"message": "Internal error", "echo": "{jwt}"}}')
+    with caplog.at_level("INFO", logger="garmin-mcp"):
+        r = rpc("tools/call", {"name": "get_daily_summary", "arguments": {"day": "2026-12-06"}})
+    assert r.status_code == 200 and r.json()["result"]["isError"] is True
+    text = caplog.text
+    assert "garmin_error=http status=500 path=/usersummary-service/usersummary/daily detail=" in text
+    assert "Internal error" in text
+    assert "tool_error=True" in text
+    for leaked in (jwt, "2026-12-06", "calendarDate"):  # token, date argument, query string
+        assert leaked not in text
+
+
+def test_garmin_4xx_logs_path_without_body(fake, caplog):
+    fake.payloads["daily_summary"] = _garmin_failure(404, '{"message": "not found"}')
+    with caplog.at_level("INFO", logger="garmin-mcp"):
+        rpc("tools/call", {"name": "get_daily_summary", "arguments": {"day": "2026-12-06"}})
+    assert "status=404 path=/usersummary-service/usersummary/daily" in caplog.text
+    assert "not found" not in caplog.text and "detail=" not in caplog.text
+
+
+def test_successful_tool_logs_tool_error_false(fake, caplog):
+    with caplog.at_level("INFO", logger="garmin-mcp"):
+        r = rpc("tools/call", {"name": "get_hr_zones", "arguments": {}})
+    assert r.json()["result"]["isError"] is False
+    assert "tool_error=False" in caplog.text and "tool_error=True" not in caplog.text

@@ -32,6 +32,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
@@ -55,9 +56,7 @@ DEFAULT_RANGE_DAYS = 7
 REQUEST_BUDGET_SECONDS = 24
 
 
-# ---------------------------------------------------------------------------
-# Secrets: env var for local runs, SSM Parameter Store on Lambda
-# ---------------------------------------------------------------------------
+# Secrets: env var for local runs, SSM Parameter Store on Lambda.
 
 def load_secret(name: str) -> str:
     """Return secret `name` from the env var of that name, else from SSM.
@@ -80,9 +79,7 @@ def load_secret(name: str) -> str:
     return value
 
 
-# ---------------------------------------------------------------------------
-# Auth: constant-time bearer check in front of everything except /health
-# ---------------------------------------------------------------------------
+# Auth: constant-time bearer check in front of everything except /health.
 
 class BearerAuth:
     """Pure-ASGI middleware: reject any HTTP request without the right bearer secret.
@@ -129,9 +126,7 @@ class BearerAuth:
             await _logged(self.app, scope, receive, send, headers)
 
 
-# ---------------------------------------------------------------------------
-# Request diagnostics: one line in, one line out, no arguments or bodies
-# ---------------------------------------------------------------------------
+# Request diagnostics: one line in, one line out, no arguments or bodies.
 
 # Headers worth seeing when a client misbehaves. None of them can carry the
 # secret (that's `authorization`, deliberately absent) or health data.
@@ -166,6 +161,13 @@ def _describe_rpc(body: bytes) -> str:
     return ("batch " if isinstance(msg, list) else "") + ",".join(parts)
 
 
+# "isError":true is the last field of a tool result, so the response's final
+# bytes are enough to spot it. An escaped copy inside a tool's text content
+# reads \"isError\" and does not match.
+_TAIL_BYTES = 256
+_IS_ERROR = re.compile(rb'"isError"\s*:\s*true')
+
+
 async def _logged(app_: Any, scope: dict, receive: Any, send: Any, headers: dict) -> None:
     """Run one MCP request, logging what it was and how the response went.
 
@@ -196,9 +198,10 @@ async def _logged(app_: Any, scope: dict, receive: Any, send: Any, headers: dict
         return buffered.pop(0) if buffered else await receive()
 
     status, ctype, chunks, size, finished = None, None, 0, 0, False
+    tail = b""  # last bytes of the response body, where the SDK writes "isError"
 
     async def watch(message: dict) -> None:
-        nonlocal status, ctype, chunks, size, finished
+        nonlocal status, ctype, chunks, size, finished, tail
         if message["type"] == "http.response.start":
             status = message["status"]
             ctype = dict(message.get("headers") or []).get(b"content-type", b"").decode()
@@ -209,14 +212,19 @@ async def _logged(app_: Any, scope: dict, receive: Any, send: Any, headers: dict
         elif message["type"] == "http.response.body":
             chunks += 1
             size += len(message.get("body", b""))
+            tail = (tail + message.get("body", b""))[-_TAIL_BYTES:]
             finished = not message.get("more_body", False)
         await send(message)
 
     try:
         await app_(scope, replay, watch)
     finally:
-        log.info("mcp done status=%s content-type=%s chunks=%d bytes=%d finished=%s duration=%.2fs",
-                 status, ctype, chunks, size, finished, time.monotonic() - started)
+        # A failed tool still returns HTTP 200: the failure is "isError": true
+        # inside the JSON-RPC result. Without this flag, a connector whose every
+        # Garmin call fails looks perfectly healthy in this line.
+        tool_error = bool(_IS_ERROR.search(tail))
+        log.info("mcp done status=%s content-type=%s chunks=%d bytes=%d finished=%s tool_error=%s duration=%.2fs",
+                 status, ctype, chunks, size, finished, tool_error, time.monotonic() - started)
 
 
 async def _send_json(send: Any, status: int, body: dict, extra: list | None = None) -> None:
@@ -226,9 +234,7 @@ async def _send_json(send: Any, status: int, body: dict, extra: list | None = No
     await send({"type": "http.response.body", "body": payload})
 
 
-# ---------------------------------------------------------------------------
-# Helpers: dates in the user's time zone, Garmin client reuse, safe errors
-# ---------------------------------------------------------------------------
+# Helpers: dates in the user's time zone, Garmin client reuse, safe errors.
 
 def today_local() -> date:
     return datetime.now(USER_TZ).date()
@@ -305,13 +311,20 @@ def call_garmin(label: str, fn: Any) -> Any:
         return fn()
     except ValueError as err:  # our own range-limit checks
         raise ToolError(str(err)) from None
-    # Log the tool and HTTP status only. The error text carries the Garmin URL
-    # (dates, activity ids) and part of the response body, which stay out of logs.
+    # Never log the error text itself: it carries the full Garmin URL (dates,
+    # activity ids) and the raw response body. Log the HTTP status and the
+    # endpoint path with digits masked, which shows whether the token exchange
+    # or a data call failed. On 5xx also log a short, redacted excerpt of
+    # Garmin's reply, the only clue to why Garmin's side failed.
     except GarminDeadlineError:
         log.error("tool=%s garmin_error=timeout", label)
         raise ToolError("Garmin is responding slowly; try again or ask for less data.") from None
     except GarminAPIError as err:
-        log.error("tool=%s garmin_error=http status=%s", label, err.status if err.status is not None else "network")
+        status = err.status if err.status is not None else "network"
+        if err.status is not None and err.status >= 500:
+            log.error("tool=%s garmin_error=http status=%s path=%s detail=%r", label, status, err.path, err.detail)
+        else:
+            log.error("tool=%s garmin_error=http status=%s path=%s", label, status, err.path)
         if err.status == 404:
             raise ToolError("Garmin has no such item. Check the id or date.") from None
         raise ToolError("Garmin request failed. Try again shortly or narrow the date range.") from None
@@ -319,13 +332,11 @@ def call_garmin(label: str, fn: Any) -> Any:
         log.info("tool=%s ms=%d", label, (time.monotonic() - started) * 1000)
 
 
-# ---------------------------------------------------------------------------
 # Heart-rate zones: Garmin keeps one zone set per sport (e.g. RUNNING) plus a
 # DEFAULT set that every other sport uses. An activity's hrTimeInZone_N
 # seconds are counted against the set for its sport, so a walk is scored on
 # DEFAULT zones even when custom running zones exist. We return the set used
 # next to the seconds, so the numbers can't be misread.
-# ---------------------------------------------------------------------------
 
 ZONE_CACHE_SECONDS = 900
 _zone_cache: tuple[float, dict[str, dict]] | None = None
@@ -420,9 +431,7 @@ def minutes(seconds: float | None) -> int | None:
     return round(seconds / 60) if seconds is not None else None
 
 
-# ---------------------------------------------------------------------------
-# MCP server and tools (all read-only)
-# ---------------------------------------------------------------------------
+# MCP server and tools (all read-only).
 
 mcp = MCPServer(
     name="garmin",
@@ -934,9 +943,7 @@ def get_activity_timeseries(
     return out
 
 
-# ---------------------------------------------------------------------------
-# ASGI app
-# ---------------------------------------------------------------------------
+# ASGI app.
 
 # DNS-rebinding protection exists to stop web pages in your browser from reaching
 # an UNAUTHENTICATED server on localhost. This server is public, sits behind API

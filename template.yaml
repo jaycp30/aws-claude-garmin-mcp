@@ -19,7 +19,7 @@ Parameters:
     Description: SSM SecureString holding the connector's bearer secret.
 
 Resources:
-  # ---- HTTPS front door -----------------------------------------------------
+  # HTTPS front door.
   HttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
@@ -39,7 +39,7 @@ Resources:
     Properties:
       RetentionInDays: 14
 
-  # ---- The MCP server -------------------------------------------------------
+  # The MCP server.
   GarminMcpFunction:
     Type: AWS::Serverless::Function
     Properties:
